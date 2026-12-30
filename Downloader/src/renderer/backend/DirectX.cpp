@@ -1,115 +1,77 @@
 #include "pch.h"
 #include "DirectX.h"
+#include "renderer/renderer.h"
 
-#include <backends/imgui_impl_dx11.h>
-#include <backends/imgui_impl_win32.h>
-#include <renderer/renderer.h>
+#include <wrl/client.h>
 
-#pragma comment(lib, "D3dcompiler.lib")
-#pragma comment(lib, "d3d11.lib")
-#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "d3d9.lib")
 
-typedef HRESULT(__stdcall *IDXGISwapChainPresent)(IDXGISwapChain *pSwapChain, UINT SyncInterval, UINT Flags);
+namespace backend {
+namespace {
+using Microsoft::WRL::ComPtr;
 
-static IDXGISwapChainPresent fnIDXGISwapChainPresent;
-static ID3D11Device *pDevice = nullptr;
-
-HRESULT __stdcall Present_Hook(IDXGISwapChain *pChain, const UINT SyncInterval, const UINT Flags) {
-    static BOOL inited = false;
-
-    // Main D3D11 Objects
-    static ID3D11DeviceContext *pContext = nullptr;
-
-    if (!inited) {
-        auto result = (HRESULT)pChain->GetDevice(__uuidof(pDevice), reinterpret_cast<void **>(&pDevice));
-
-        if (SUCCEEDED(result)) {
-            pDevice->GetImmediateContext(&pContext);
-
-            DXGI_SWAP_CHAIN_DESC sd;
-            pChain->GetDesc(&sd);
-
-            renderer::OnInitializeDX11(sd.OutputWindow, pDevice, pContext, pChain);
-
-            inited = true;
-            LOGD("Success initialized dx11!");
-        } else {
-            LOGE("DirectX initialize failed! result: %d", result);
-        }
-    }
-
-    // render function
-    if (inited)
-        renderer::OnRenderDX11(pContext);
-
-    return HookManager::CallOriginal(Present_Hook, pChain, SyncInterval, Flags);
+HRESULT WINAPI Reset(IDirect3DDevice9 *device, D3DPRESENT_PARAMETERS *params) {
+    renderer::OnResetDX9(device);
+    return HookManager::CallOriginal(Reset, device, params);
 }
 
-static IDXGISwapChainPresent findDirect11Present() {
-    WNDCLASSEX wc{ 0 };
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProc;
-    wc.lpszClassName = TEXT("Class");
-
-    if (!RegisterClassEx(&wc)) {
-        return nullptr;
-    }
-
-    HWND hWnd = CreateWindow(wc.lpszClassName, TEXT(""), WS_DISABLED, 0, 0, 0, 0, NULL, NULL, NULL, nullptr);
-
-    IDXGISwapChain *pSwapChain;
-
-    D3D_FEATURE_LEVEL featureLevel;
-    DXGI_SWAP_CHAIN_DESC swapChainDesc;
-    ZeroMemory(&swapChainDesc, sizeof(swapChainDesc));
-    swapChainDesc.BufferCount = 1;
-    swapChainDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapChainDesc.OutputWindow = hWnd;
-    swapChainDesc.SampleDesc.Count = 1;
-    swapChainDesc.Windowed = TRUE; //((GetWindowLong(hWnd, GWL_STYLE) & WS_POPUP) != 0) ? FALSE : TRUE;
-    swapChainDesc.BufferDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED;
-    swapChainDesc.BufferDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
-    swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    // Main D3D11 Objects
-    ID3D11DeviceContext *pContext = nullptr;
-    ID3D11Device *pDevice = nullptr;
-
-    if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 1, D3D11_SDK_VERSION,
-        &swapChainDesc, &pSwapChain, &pDevice, &featureLevel, &pContext)) &&
-        FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-            &swapChainDesc, &pSwapChain, &pDevice, &featureLevel, &pContext))) {
-        DestroyWindow(swapChainDesc.OutputWindow);
-        UnregisterClass(wc.lpszClassName, GetModuleHandle(nullptr));
-
-        return nullptr;
-    }
-
-    const DWORD_PTR *pSwapChainVtable = reinterpret_cast<DWORD_PTR *>(pSwapChain);
-    pSwapChainVtable = reinterpret_cast<DWORD_PTR *>(pSwapChainVtable[0]);
-
-    auto swapChainPresent = reinterpret_cast<IDXGISwapChainPresent>(pSwapChainVtable[8]);
-
-    pDevice->Release();
-    // pContext->Release();
-    pSwapChain->Release();
-
-    DestroyWindow(swapChainDesc.OutputWindow);
-    UnregisterClass(wc.lpszClassName, GetModuleHandle(nullptr));
-
-    return swapChainPresent;
+HRESULT WINAPI ResetEx(IDirect3DDevice9Ex *device, D3DPRESENT_PARAMETERS *params, D3DDISPLAYMODEEX *mode) {
+    renderer::OnResetDX9(device);
+    return HookManager::CallOriginal(ResetEx, device, params, mode);
 }
 
-void backend::InitDX11Hooks() {
-    LOGD("Start init dx11 hook.");
-    fnIDXGISwapChainPresent = findDirect11Present();
-    if (fnIDXGISwapChainPresent == nullptr) {
-        LOGE("Failed to find `Present` function for dx11.");
-        return;
-    }
-    LOGD("SwapChain Present: 0x%p", fnIDXGISwapChainPresent);
+// ANGLE presents the game through an additional swap chain.
+HRESULT WINAPI Present(IDirect3DSwapChain9 *chain, const RECT *src, const RECT *dst, HWND window, const RGNDATA *dirty, DWORD flags) {
+    D3DPRESENT_PARAMETERS params{};
+    ComPtr<IDirect3DDevice9> device;
+    if (SUCCEEDED(chain->GetPresentParameters(&params)) && SUCCEEDED(chain->GetDevice(&device)))
+        renderer::OnRenderDX9(window ? window : params.hDeviceWindow, device.Get());
 
-    HookManager::InstallHook(fnIDXGISwapChainPresent, Present_Hook);
-    LOGD("Finished initialize dx11 hooks!");
+    return HookManager::CallOriginal(Present, chain, src, dst, window, dirty, flags);
+}
+
+bool InstallPresentHook(HWND window) {
+    ComPtr<IDirect3D9Ex> d3d;
+    if (FAILED(Direct3DCreate9Ex(D3D_SDK_VERSION, &d3d)))
+        return false;
+
+    D3DPRESENT_PARAMETERS params{};
+    params.Windowed = TRUE;
+    params.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    params.hDeviceWindow = window;
+
+    ComPtr<IDirect3DDevice9Ex> device;
+    if (FAILED(d3d->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING,
+                                   &params, nullptr, &device)))
+        return false;
+
+    ComPtr<IDirect3DSwapChain9> chain;
+    if (FAILED(device->GetSwapChain(0, &chain)))
+        return false;
+
+    auto **chainTable = *reinterpret_cast<void ***>(chain.Get());
+    HookManager::InstallHook(reinterpret_cast<decltype(&Present)>(chainTable[3]), Present);
+    return true;
+}
+}
+
+// Reset can have a different implementation on the temporary device.
+void InitDX9ResetHooks(IDirect3DDevice9 *device) {
+    auto **table = *reinterpret_cast<void ***>(device);
+    HookManager::InstallHook(reinterpret_cast<decltype(&Reset)>(table[16]), Reset);
+
+    ComPtr<IDirect3DDevice9Ex> deviceEx;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&deviceEx)))) {
+        auto **exTable = *reinterpret_cast<void ***>(deviceEx.Get());
+        HookManager::InstallHook(reinterpret_cast<decltype(&ResetEx)>(exTable[132]), ResetEx);
+    }
+}
+
+void InitDX9Hooks() {
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+    if (!window || !InstallPresentHook(window))
+        LOGE("Failed to initialize Direct3D 9 hooks.");
+    if (window)
+        DestroyWindow(window);
+}
 }

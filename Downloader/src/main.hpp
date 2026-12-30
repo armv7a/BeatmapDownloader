@@ -82,9 +82,9 @@ void Run(HMODULE *phModule) {
 
     const renderer::GraphicsApiType graphicsApiType = osu::OsuConfigManager::GetInt("CompatibilityContext") == 0
         ? renderer::GraphicsApiType::OpenGL3
-        : renderer::GraphicsApiType::D3D11;
+        : renderer::GraphicsApiType::D3D9;
 
-    LOGD("Api detected: %s", graphicsApiType == renderer::GraphicsApiType::OpenGL3 ? "OpenGL" : "DirectX");
+    LOGD("Api detected: %s", graphicsApiType == renderer::GraphicsApiType::OpenGL3 ? "OpenGL" : "Direct3D 9");
 
     renderer::Init(graphicsApiType);
 

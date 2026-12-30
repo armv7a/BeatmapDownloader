@@ -24,7 +24,7 @@ An in-game beatmap downloader for osu!stable
 - [x] Mapper beatmaps download
 - [x] Most played beatmaps download
 - [x] Beatmap pack download
-- [ ] (Maybe) Compatibility mode support
+- [x] Compatibility mode support
 
 ## UI
 

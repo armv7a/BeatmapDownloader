@@ -84,7 +84,7 @@
     <ClInclude Include="src\ui\MainUi.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="libraries\imgui\backends\imgui_impl_dx11.h">
+    <ClInclude Include="libraries\imgui\backends\imgui_impl_dx9.h">
       <Filter>头文件</Filter>
     </ClInclude>
     <ClInclude Include="src\config\Field.h">
@@ -293,7 +293,7 @@
     <ClCompile Include="src\ui\MainUi.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="libraries\imgui\backends\imgui_impl_dx11.cpp">
+    <ClCompile Include="libraries\imgui\backends\imgui_impl_dx9.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\utils\Utils.cpp">

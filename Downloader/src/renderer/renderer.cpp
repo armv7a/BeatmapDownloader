@@ -3,7 +3,7 @@
 
 #include <imgui.h>
 #include <backends/imgui_impl_win32.h>
-#include <backends/imgui_impl_dx11.h>
+#include <backends/imgui_impl_dx9.h>
 #include <backends/imgui_impl_opengl3.h>
 
 #include "backend/DirectX.h"
@@ -20,7 +20,7 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace renderer {
-static HWND s_OsuHwnd;
+static IDirect3DDevice9 *s_dx9Device;
 
 void Update() {
     ImGuiIO &io = ImGui::GetIO();
@@ -78,25 +78,6 @@ LRESULT CALLBACK GetMsgProc(int nCode, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(g_msgHook, nCode, wParam, lParam);
 }
 
-DWORD WINAPI MsgHookThread(LPVOID lpParam) {
-    DWORD tid = *static_cast<DWORD *>(lpParam);
-    delete static_cast<DWORD *>(lpParam);
-
-    g_msgHook = SetWindowsHookEx(WH_GETMESSAGE, GetMsgProc, GetModuleHandle(NULL), tid);
-    if (!g_msgHook) {
-        LOGE("Cannot set message hook!");
-        return 1;
-    }
-
-    LOGD("Successfully to set message hook.");
-    MSG msg;
-    while (GetMessage(&msg, NULL, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
-    }
-    return 0;
-}
-
 LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_ACTIVATE:
@@ -108,31 +89,18 @@ LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return CallWindowProc(OriginalWndProcHandler, hwnd, msg, wParam, lParam);
 }
 
+static void InitInput(HWND window) {
+    const DWORD tid = GetWindowThreadProcessId(window, nullptr);
+    g_msgHook = SetWindowsHookEx(WH_GETMESSAGE, GetMsgProc, nullptr, tid);
+    if (!g_msgHook)
+        LOGE("Cannot set message hook!");
+    OriginalWndProcHandler = (WNDPROC)SetWindowLongPtr(window, GWLP_WNDPROC, (LONG_PTR)WndProc);
+}
 
-void OnRenderGL(HDC hdc) {
-    ImGuiIO &io = ImGui::GetIO();
-    ImGuiContext *g = ImGui::GetCurrentContext();
-    if (g == nullptr)
-        return;
-
-    if (!io.BackendRendererUserData) {
-        ImGui_ImplOpenGL3_Init();
-        s_OsuHwnd = WindowFromDC(hdc);
-        ImGui_ImplWin32_InitForOpenGL(s_OsuHwnd);
-        auto *tid = new DWORD(GetCurrentThreadId());
-        if (CreateThread(nullptr, 0, MsgHookThread, tid, 0, nullptr) == nullptr) {
-            LOGE("Cannot create message hook thread!");
-            delete tid;
-        }
-        OriginalWndProcHandler = (WNDPROC)SetWindowLongPtr(s_OsuHwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
-    }
-
-    ImGui_ImplOpenGL3_NewFrame();
+static void RenderFrame() {
     ImGui_ImplWin32_NewFrame();
-
     if (_currentFont != nullptr)
-        io.FontDefault = _currentFont;
-
+        ImGui::GetIO().FontDefault = _currentFont;
 
     ImGui::NewFrame();
     __try {
@@ -140,17 +108,61 @@ void OnRenderGL(HDC hdc) {
     } __except (1) {
         LOGW("Exception on update");
     }
-    ImGui::EndFrame();
     ImGui::Render();
+}
 
+void OnRenderGL(HDC hdc) {
+    if (!ImGui::GetCurrentContext())
+        return;
+
+    if (!ImGui::GetIO().BackendRendererUserData) {
+        HWND window = WindowFromDC(hdc);
+        if (!window || !ImGui_ImplOpenGL3_Init())
+            return;
+        ImGui_ImplWin32_InitForOpenGL(window);
+        InitInput(window);
+    }
+
+    ImGui_ImplOpenGL3_NewFrame();
+    RenderFrame();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+}
+
+void OnResetDX9(IDirect3DDevice9 *device) {
+    if (device == s_dx9Device)
+        ImGui_ImplDX9_InvalidateDeviceObjects();
+}
+
+void OnRenderDX9(HWND window, IDirect3DDevice9 *device) {
+    if (!window || !ImGui::GetCurrentContext())
+        return;
+
+    if (!ImGui::GetIO().BackendPlatformUserData) {
+        if (!ImGui_ImplWin32_Init(window))
+            return;
+        backend::InitDX9ResetHooks(device);
+        InitInput(window);
+    }
+
+    if (s_dx9Device != device) {
+        if (s_dx9Device)
+            ImGui_ImplDX9_Shutdown();
+        ImGui_ImplDX9_Init(device);
+        s_dx9Device = device;
+    }
+
+    ImGui_ImplDX9_NewFrame();
+    RenderFrame();
+    if (ImGui::GetDrawData()->TotalVtxCount > 0 && SUCCEEDED(device->BeginScene())) {
+        ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+        device->EndScene();
+    }
 }
 
 void Init(GraphicsApiType version) {
     switch (version) {
-    case GraphicsApiType::D3D11:
-        LOGE("D3D is not impl yet! Please turn off the compatibility mode!");
-        backend::InitDX11Hooks();
+    case GraphicsApiType::D3D9:
+        backend::InitDX9Hooks();
         break;
     case GraphicsApiType::OpenGL3:
         backend::InitGLHooks();
@@ -159,49 +171,6 @@ void Init(GraphicsApiType version) {
         LOGE("Unsupported api version!");
         return;
     }
-}
-
-static ID3D11RenderTargetView *mainRenderTargetView;
-
-void OnInitializeDX11(HWND window, ID3D11Device *pDevice, ID3D11DeviceContext *pContext, IDXGISwapChain *pChain) {
-    /*
-    ImGuiIO &io = ImGui::GetIO();
-    if (!io.BackendRendererUserData)
-        return;
-
-    ImGui_ImplWin32_Init(window);
-    ImGui_ImplDX11_Init(pDevice, pContext);
-
-    ID3D11Texture2D *pBackBuffer;
-    pChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<LPVOID *>(&pBackBuffer));
-    pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &mainRenderTargetView);
-    pBackBuffer->Release();
-    LOGD("Success initialized dx11!");
-     */
-}
-
-void OnRenderDX11(ID3D11DeviceContext *pContext) {
-    /*
-    ImGuiIO &io = ImGui::GetIO();
-
-    if (!io.Fonts->IsBuilt()) {
-        io.Fonts->Build();
-        ImGui_ImplDX11_InvalidateDeviceObjects();
-    }
-
-    ImGui_ImplDX11_NewFrame();
-    ImGui_ImplWin32_NewFrame();
-
-    if (_currentFont != nullptr)
-        io.FontDefault = _currentFont;
-
-    ImGui::NewFrame();
-    Update();
-    ImGui::Render();
-
-    pContext->OMSetRenderTargets(1, &mainRenderTargetView, nullptr);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    */
 }
 
 void SetCurrentFont(uint8_t *byte, size_t size, float pixelSize, ImFontConfig *cfg, const ImWchar *glyphRanges) {

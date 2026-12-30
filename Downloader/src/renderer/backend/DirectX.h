@@ -1,8 +1,8 @@
 #pragma once
 
-#include <Windows.h>
-#include <d3d11.h>
+struct IDirect3DDevice9;
 
 namespace backend {
-void InitDX11Hooks();
+void InitDX9Hooks();
+void InitDX9ResetHooks(IDirect3DDevice9 *device);
 }
