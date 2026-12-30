@@ -1,6 +1,7 @@
 #pragma once
 
 #include <shellapi.h>
+#include <mutex>
 #include "config/Field.h"
 #include "Feature.h"
 
@@ -22,6 +23,7 @@ public:
     virtual FeatureInfo &getInfo() override;
 
 private:
+    std::mutex m_SettingsMutex;
     HandleLinkHook();
 
 };

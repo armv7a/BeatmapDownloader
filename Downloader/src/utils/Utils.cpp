@@ -155,35 +155,17 @@ std::string UrlEncode(const std::string &s) {
     return out;
 }
 
-std::vector<std::string> split(std::string res, const char split) {
+std::vector<std::string> split(const std::string &text, char delimiter) {
     std::vector<std::string> result;
-    if (res.empty())
+    if (text.empty())
         return result;
 
-    std::string::size_type pos;
-    while ((pos = res.find(split)) != std::string::npos) {
-        auto r = res.substr(0, pos);
-        result.push_back(r);
-        res.erase(0, pos + 1);
+    size_t start = 0;
+    for (auto pos = text.find(delimiter); pos != std::string::npos; pos = text.find(delimiter, start)) {
+        result.emplace_back(text, start, pos - start);
+        start = pos + 1;
     }
-
-    result.push_back(res);
-    return result;
-}
-
-std::vector<std::string> split(std::string res, const std::string &split) {
-    std::vector<std::string> result;
-    if (res.empty())
-        return result;
-
-    std::string::size_type pos;
-    while ((pos = res.find(split)) != std::string::npos) {
-        auto r = res.substr(0, pos);
-        result.push_back(r);
-        res.erase(0, pos + split.length());
-    }
-
-    result.push_back(res);
+    result.emplace_back(text, start);
     return result;
 }
 }

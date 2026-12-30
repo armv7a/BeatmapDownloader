@@ -3,5 +3,5 @@
 #include <ThreadPool.hpp>
 
 namespace glob {
-inline static thread::ThreadPool s_ThreadPool{};
+inline thread::ThreadPool s_ThreadPool{};
 }

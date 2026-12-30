@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <string>
+#include <vector>
 #include <filesystem>
 
 namespace utils {
@@ -26,6 +27,5 @@ std::string &trim(std::string &str);
 
 std::string UrlEncode(const std::string &s);
 
-std::vector<std::string> split(std::string res, char split);
-std::vector<std::string> split(std::string res, const std::string &split);
+std::vector<std::string> split(const std::string &text, char delimiter);
 }

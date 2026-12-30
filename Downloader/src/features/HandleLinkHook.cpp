@@ -2,16 +2,18 @@
 #include <shellapi.h>
 #include "HandleLinkHook.h"
 
-#include <regex>
+#include <string_view>
 
 #include "Downloader.h"
 #include "config/I18nManager.h"
 #include "misc/Hotkey.hpp"
 #include "osu/BeatmapManager.h"
+#include "osu/LinkParser.hpp"
 #include "utils/gui_utils.h"
 
 namespace features {
 void HandleLinkHook::drawMain() {
+    std::lock_guard lock(m_SettingsMutex);
     auto &lang = i18n::I18nManager::GetInstance();
 
     ImGui::Checkbox(lang.getTextCStr("Enabled"), f_Enabled.getPtr());
@@ -31,75 +33,32 @@ FeatureInfo &HandleLinkHook::getInfo() {
 }
 
 BOOL __stdcall HandleLinkHook::ShellExecuteExW_Hook(SHELLEXECUTEINFOW *pExecInfo) {
+    if (!pExecInfo || !pExecInfo->lpFile || !std::wstring_view(pExecInfo->lpFile).starts_with(L"http") ||
+        misc::Hotkey::IsDown(VK_CONTROL))
+        return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
+
     auto &inst = GetInstance();
-    if (!inst.f_Enabled.getValue())
+    std::string domain;
+    {
+        std::lock_guard lock(inst.m_SettingsMutex);
+        if (inst.f_Enabled.getValue())
+            domain = inst.f_Domain.getValue();
+    }
+    if (domain.empty())
         return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
 
-    if (std::wstring ws = pExecInfo->lpFile; !ws.starts_with(L"http")) {
-        LOGD("Not a link, skip handle link");
+    auto info = osu::LinkParser::ParseUrl(utils::ws2s(pExecInfo->lpFile), domain);
+    if (!info)
         return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
+
+    if (misc::Hotkey::IsDown(VK_SHIFT)) {
+        auto &maps = osu::BeatmapManager::GetInstance();
+        info->directDownload = info->type == downloader::BeatmapType::Sid
+            ? !maps.hasBeatmapSet(info->id)
+            : !maps.hasBeatmap(info->id);
     }
-
-    if (misc::Hotkey::IsDown(VK_CONTROL)) {
-        LOGI("Ctrl pressed, skip handle link");
-        return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
-    }
-
-    bool LShiftDown = misc::Hotkey::IsDown(VK_SHIFT);
-
-    static const std::string https = "https://";
-    static const std::string http = "http://";
-    auto s = inst.f_Domain.getValue();
-    if (s.starts_with(https)) {
-        s.erase(0, https.size());
-    } else if (s.starts_with(http)) {
-        s.erase(0, http.size());
-    }
-    while (!s.empty() && s.back() == '/') {
-        s.pop_back();
-    }
-
-    if (s.empty()) {
-        LOGW("Handle link domain is empty, skip");
-        return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
-    }
-
-    const auto escapeRegex = [](const std::string &in) {
-        static const std::string special = R"(\.^$|()[]{}*+?)";
-        std::string out;
-        out.reserve(in.size() * 2);
-        for (const char c : in) {
-            if (special.find(c) != std::string::npos)
-                out.push_back('\\');
-            out.push_back(c);
-        }
-        return out;
-    };
-
-    auto &bmmgr = osu::BeatmapManager::GetInstance();
-    auto &dl = Downloader::GetInstance();
-    auto url = utils::ws2s(pExecInfo->lpFile);
-
-    const std::string domain = escapeRegex(s);
-    const std::string domainPattern1 = domain + R"(/(beatmapsets|s)/(\d+))";
-    std::smatch match;
-    if (std::regex re1(domainPattern1); std::regex_search(url, match, re1) && match.size() > 2) {
-        const int id = std::stoi(match[2].str());
-        LOGI("Handle link beatmapsets: %d", id);
-        dl.postSearch({downloader::BeatmapType::Sid, id, LShiftDown && !bmmgr.hasBeatmapSet(id)});
-        return false;
-    }
-
-    const std::string domainPattern2 = domain + R"(/(beatmaps|b)/(\d+))";
-
-    if (std::regex re2(domainPattern2); std::regex_search(url, match, re2) && match.size() > 2) {
-        const int id = std::stoi(match[2].str());
-        LOGI("Handle link beatmaps: %d", id);
-        dl.postSearch({downloader::BeatmapType::Bid, id, LShiftDown && !bmmgr.hasBeatmap(id)});
-        return false;
-    }
-
-    return HookManager::CallOriginal(ShellExecuteExW_Hook, pExecInfo);
+    Downloader::GetInstance().postSearch(*info);
+    return false;
 }
 
 HandleLinkHook::HandleLinkHook() :

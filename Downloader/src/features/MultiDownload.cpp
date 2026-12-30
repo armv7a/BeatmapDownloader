@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <sstream>
 
+#include "misc/glob.h"
 #include "network/HttpRequest.h"
 #include "osu/LinkParser.hpp"
 #include "utils/gui_utils.h"
@@ -152,19 +154,16 @@ int GetBPKeyCount(const nlohmann::json &score) {
 }
 
 void DoMultiLineDownload(const std::string &s) {
-    const auto vec = utils::split(s, "\n");
-    LOGD("DoMultiLineDownload split size = %zu", vec.size());
-
-    for (auto &link : vec) {
-        auto bi = osu::LinkParser::ParseLink(link, (downloader::BeatmapType)multiDLSelected);
-        if (!bi.has_value())
-            continue;
-
-        auto &b = *bi;
-        b.directDownload = true;
-        Downloader::GetInstance().postSearch(b);
-        LOGD("DoMultiLineDownload postSearch %s=%d", b.type == downloader::BeatmapType::Sid ? "s" : "b", b.id);
-    }
+    glob::s_ThreadPool.post([text = s, type = static_cast<downloader::BeatmapType>(multiDLSelected)]() mutable {
+        std::istringstream input(std::move(text));
+        std::string link;
+        while (std::getline(input, link)) {
+            if (auto info = osu::LinkParser::ParseLink(link, type)) {
+                info->directDownload = true;
+                Downloader::GetInstance().postSearch(*info);
+            }
+        }
+    });
 }
 
 void DoBPDownload(int id, int beg, int end) {
@@ -229,15 +228,12 @@ void DoPackDownload(int id) {
         GET_LANG();
         switch (code) {
         case 200: {
-            const auto reg = std::regex(R"(https:\/\/osu\.ppy\.sh\/beatmapsets\/(\d+))");
+            static const std::regex reg(R"(https://osu\.ppy\.sh/beatmapsets/(\d+))");
             auto &dl = Downloader::GetInstance();
-            std::smatch match;
-            std::string str = res;
             GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadPack"), id, modeItems[selected]);
-            while (std::regex_search(str, match, reg)) {
-                downloader::BeatmapInfo info{downloader::BeatmapType::Sid, std::stoi(match[1]), true};
-                dl.postSearch(info);
-                str = match.suffix();
+            for (std::sregex_iterator it(res.begin(), res.end(), reg), end; it != end; ++it) {
+                if (const auto sid = osu::LinkParser::ParseId((*it)[1].str()))
+                    dl.postSearch({downloader::BeatmapType::Sid, *sid, true});
             }
             break;
         }
