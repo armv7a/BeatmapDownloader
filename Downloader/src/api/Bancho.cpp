@@ -85,7 +85,8 @@ std::optional<osu::Beatmap> api::Bancho::searchBeatmap(const features::downloade
     return {};
 }
 
-bool api::Bancho::downloadBeatmap(const osu::Beatmap &bm) const {
+bool api::Bancho::downloadBeatmap(features::DownloadTask &task, const std::filesystem::path &path) const {
+    const auto &bm = task.bm;
     auto &dl = features::Downloader::GetInstance();
 
     auto un = dl.f_OsuAccount->username();
@@ -104,10 +105,8 @@ bool api::Bancho::downloadBeatmap(const osu::Beatmap &bm) const {
     // https://osu.ppy.sh/d/22276n?u=abcd&h=abcd&vv=2
     auto url = std::format("https://osu.ppy.sh/d/{0}{1}?u={2}&h={3}&vv=2", bm.sid, noVideo ? "n" : "", utils::UrlEncode(un), pw);
 
-    auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
-    auto *tsk = features::DownloadQueue::GetInstance().getTask(bm);
     int ret = -1;
-    if (const CURLcode code = net::curl_download(url.c_str(), path, tsk, &ret); code == CURLE_OK && ret == 200) {
+    if (const CURLcode code = net::curl_download(url.c_str(), path, &task, &ret); code == CURLE_OK && ret == 200) {
         return true;
     } else {
         LOGW("Osu official download failed: CURL_CODE=%d, RESPONSE_CODE=%d", code, ret);

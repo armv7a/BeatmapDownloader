@@ -1,7 +1,8 @@
 ﻿#include "pch.h"
 #include "DownloadQueue.h"
 
-#include <set>
+#include <algorithm>
+#include <thread>
 
 #include "Downloader.h"
 #include "config/I18nManager.h"
@@ -9,110 +10,91 @@
 
 namespace features {
 
-void DownloadQueue::cancel(const int sid) const {
-    if (const auto iter = findTaskBySid(sid); iter == m_TaskQueueSet.end()) {
-        LOGW("No download task: %d", sid);
+bool DownloadQueue::hasDownloadMapSet(int sid) {
+    std::lock_guard lock(m_Mutex);
+    return m_Sids.contains(sid);
+}
+
+void DownloadQueue::addTask(const osu::Beatmap &bm) {
+    std::lock_guard lock(m_Mutex);
+    if (!m_Sids.insert(bm.sid).second)
         return;
+    m_Waiting.push_back(std::make_shared<DownloadTask>(bm));
+    m_Ready.notify_one();
+}
+
+void DownloadQueue::setThreadCount(int count) {
+    std::lock_guard lock(m_Mutex);
+    m_Target = count;
+    while (m_Workers < m_Target) {
+        std::thread(&DownloadQueue::worker, this).detach();
+        ++m_Workers;
     }
-    {
-        std::lock_guard _g(m_RemovedMutex);
-        m_RemovedSet.insert(sid);
-    }
-    Downloader::CancelDownload(sid);
+    m_Ready.notify_all();
 }
 
-bool DownloadQueue::addTask(const osu::Beatmap &bm) {
-    std::unique_lock _g(m_Mutex);
-
-    if (const auto iter = findTaskBySid(bm.sid); iter != m_TaskQueueSet.end()) {
-        LOGW("Already has download task: %d %s-%s (%s)", bm.sid, bm.artist.c_str(), bm.title.c_str(), bm.author.c_str());
-        return false;
-    }
-    m_TaskQueueSet.insert(DownloadTask{
-        .bm = bm,
-        .insertTime = GetTickCount64(),
-    });
-
-    return true;
-}
-
-DownloadTask *DownloadQueue::getTask(const osu::Beatmap &bm) {
-    return getTask(bm.sid);
-}
-
-DownloadTask *DownloadQueue::getTask(int sid) {
-    std::unique_lock _g(m_Mutex);
-    if (const auto iter = findTaskBySid(sid); iter != m_TaskQueueSet.end()) {
-        auto *ret = &const_cast<DownloadTask &>(*iter);
-        ret->started = true;
-        return ret;
-    }
-
-    return nullptr;
-}
-
-void DownloadQueue::notifyFinished(const int sid) {
-    std::unique_lock _g(m_Mutex);
-    if (const auto iter = findTaskBySid(sid); iter != m_TaskQueueSet.end()) {
-        m_TaskQueueSet.erase(iter);
-    }
-    Downloader::RemoveCancelDownload(sid);
-}
-
-DownloadQueue::DownloadQueue() {
-    LOGI("Inited Download Queue");
-}
-
-void DownloadQueue::drawTaskItem(const DownloadTask &item) const {
-    auto &lang = i18n::I18nManager::GetInstance();
-    ImGui::BeginGroupPanel(std::to_string(item.bm.sid).c_str());
-
-    ImGui::Text("%s - %s [%s]", item.bm.artist.c_str(), item.bm.title.c_str(), item.bm.author.c_str());
-
-    if (item.started) {
-        const auto progress = static_cast<float>(item.getProgress());
-        const std::string t = !item.prepared()
-            ? lang.getTextCStr("Connecting")
-            : std::format("{:.2f}MB / {:.2f}MB ({:.2f}%%)", item.dlSize / 1024 / 1024,
-                          item.totalSize / 1024 / 1024, progress * 100);
-        ImGui::Text(t.c_str());
-        ImGui::ProgressBar(progress, ImVec2(-1, 1));
-    } else {
-        if (ImGui::Button(lang.getTextCStr("CancelDownload"))) {
-            cancel(item.bm.sid);
-        }
-    }
-
-    ImGui::EndGroupPanel();
-}
-
-
-void DownloadQueue::drawMain() {
-    auto &lang = i18n::I18nManager::GetInstance();
-
-    {
-        std::shared_lock _g(m_Mutex);
-
-        if (m_TaskQueueSet.empty()) {
-            ImGui::SetCursorPosX((ImGui::GetWindowSize().x - ImGui::CalcTextSize(lang.getTextCStr("Empty")).x) * 0.5f);
-            ImGui::SetCursorPosY((ImGui::GetWindowSize().y - ImGui::CalcTextSize(lang.getTextCStr("Empty")).y) * 0.5f);
-            ImGui::Text(lang.getTextCStr("Empty"));
+void DownloadQueue::worker() {
+    std::unique_lock lock(m_Mutex);
+    for (;;) {
+        m_Ready.wait(lock, [this] { return m_Workers > m_Target || !m_Waiting.empty(); });
+        if (m_Workers > m_Target) {
+            --m_Workers;
             return;
         }
 
-        for (auto &item : m_TaskQueueSet) {
-            drawTaskItem(item);
-        }
+        auto task = std::move(m_Waiting.front());
+        m_Waiting.pop_front();
+        m_Active.push_back(task);
+        lock.unlock();
+        Downloader::GetInstance().download(*task);
+        lock.lock();
+        std::erase(m_Active, task);
+        m_Sids.erase(task->bm.sid);
     }
-    
-    {
-        std::unique_lock _g(m_Mutex);
-        std::lock_guard _r(m_RemovedMutex);
-        for (auto &sid : m_RemovedSet) {
-            if (const auto iter = findTaskBySid(sid); iter != m_TaskQueueSet.end())
-                m_TaskQueueSet.erase(iter);
+}
+
+bool DownloadQueue::drawTaskItem(const DownloadTask &item, bool active) const {
+    auto &lang = i18n::I18nManager::GetInstance();
+    ImGui::BeginGroupPanel(std::to_string(item.bm.sid).c_str());
+    ImGui::Text("%s - %s [%s]", item.bm.artist.c_str(), item.bm.title.c_str(), item.bm.author.c_str());
+
+    bool cancel = false;
+    if (active) {
+        const auto downloaded = item.dlSize.load();
+        const auto total = item.totalSize.load();
+        const float progress = total > 0 ? static_cast<float>(downloaded) / total : 0.f;
+        if (downloaded > 0 && total > 0)
+            ImGui::Text("%.2fMB / %.2fMB (%.2f%%)", downloaded / 1048576.0, total / 1048576.0, progress * 100);
+        else
+            ImGui::TextUnformatted(lang.getTextCStr("Connecting"));
+        ImGui::ProgressBar(progress, ImVec2(-1, 1));
+    } else {
+        cancel = ImGui::Button(lang.getTextCStr("CancelDownload"));
+    }
+    ImGui::EndGroupPanel();
+    return cancel;
+}
+
+void DownloadQueue::drawMain() {
+    std::lock_guard lock(m_Mutex);
+    if (m_Sids.empty()) {
+        const char *empty = i18n::I18nManager::GetTextCStr("Empty");
+        const auto size = ImGui::CalcTextSize(empty);
+        ImGui::SetCursorPosX((ImGui::GetWindowSize().x - size.x) * 0.5f);
+        ImGui::SetCursorPosY((ImGui::GetWindowSize().y - size.y) * 0.5f);
+        ImGui::TextUnformatted(empty);
+        return;
+    }
+
+    for (const auto &task : m_Active)
+        drawTaskItem(*task, true);
+
+    for (auto it = m_Waiting.begin(); it != m_Waiting.end(); ++it) {
+        if (drawTaskItem(**it, false)) {
+            m_Sids.erase((*it)->bm.sid);
+            m_Waiting.erase(it);
+            break;
         }
-        m_RemovedSet.clear();
     }
 }
 

@@ -10,6 +10,6 @@ public:
 
     // Inherited via Provider
     std::optional<osu::Beatmap> searchBeatmap(const features::downloader::BeatmapInfo &) const override;
-    bool downloadBeatmap(const osu::Beatmap &) const override;
+    bool downloadBeatmap(features::DownloadTask &, const std::filesystem::path &) const override;
 };
 }

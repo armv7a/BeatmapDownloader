@@ -94,17 +94,15 @@ std::optional<osu::Beatmap> api::Sayobot::searchBeatmap(const features::download
     return {};
 }
 
-bool api::Sayobot::downloadBeatmap(const osu::Beatmap &bm) const {
+bool api::Sayobot::downloadBeatmap(features::DownloadTask &task, const std::filesystem::path &path) const {
+    const auto &bm = task.bm;
     auto &dl = features::Downloader::GetInstance();
 
     const auto s = std::format("https://txy1.sayobot.cn/beatmaps/download/{0}/{1}?server=auto",
                                dl.f_DownloadType.getValue() == features::downloader::DownloadType::NoVideo ? "novideo" : "full", bm.sid);
 
-    auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
-    auto *tsk = features::DownloadQueue::GetInstance().getTask(bm);
-
     int resCode = -1;
-    if (const auto code = net::curl_download(s.c_str(), path, tsk, &resCode); code == CURLE_OK && resCode == 200) {
+    if (const auto code = net::curl_download(s.c_str(), path, &task, &resCode); code == CURLE_OK && resCode == 200) {
         return true;
     } else {
         LOGW("Sayo download failed: CURL_CODE=%d, RESPONSE_CODE=%d", code, resCode);

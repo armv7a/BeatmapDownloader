@@ -1,79 +1,47 @@
 ﻿#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 #include <mutex>
-#include <set>
-#include <shared_mutex>
+#include <unordered_set>
+#include <vector>
 
 #include "osu/Beatmap.h"
 #include "Feature.h"
 
 namespace features {
 struct DownloadTask {
-    osu::Beatmap bm;
-    double dlSize{};
-    double totalSize{};
-    bool started = false;
-    uint64_t insertTime = UINT64_MAX;
+    explicit DownloadTask(const osu::Beatmap &map) : bm(map) {}
 
-    [[nodiscard]] double getProgress() const {
-        return totalSize == 0 ? 0 : dlSize / totalSize;
-    }
-
-    [[nodiscard]] bool prepared() const {
-        return dlSize != 0 && totalSize != 0;
-    }
-
-    bool operator==(const int sid) const {
-        return bm.sid == sid;
-    }
-
-    bool operator<(const DownloadTask &dl) const {
-        return insertTime != dl.insertTime ? insertTime < dl.insertTime : bm.sid < dl.bm.sid;
-    }
+    const osu::Beatmap bm;
+    std::atomic<int64_t> dlSize{0};
+    std::atomic<int64_t> totalSize{0};
 };
 
 class DownloadQueue : public Feature {
-    DownloadQueue();
+    DownloadQueue() = default;
 
-    std::set<DownloadTask> m_TaskQueueSet;
+    std::mutex m_Mutex;
+    std::condition_variable m_Ready;
+    std::deque<std::shared_ptr<DownloadTask>> m_Waiting;
+    std::vector<std::shared_ptr<DownloadTask>> m_Active;
+    std::unordered_set<int> m_Sids;
+    int m_Workers = 0;
+    int m_Target = 0;
 
-    mutable std::set<int> m_RemovedSet;
-    inline static std::mutex m_RemovedMutex{};
-
-    inline static std::shared_mutex m_Mutex{};
-
-    void drawTaskItem(const DownloadTask &item) const;
-
-    void cancel(int sid) const;
+    void worker();
+    bool drawTaskItem(const DownloadTask &item, bool active) const;
 
 public:
-    using TaskIter = std::set<DownloadTask>::iterator;
-    using TaskIterConst = std::set<DownloadTask>::const_iterator;
-
     static DownloadQueue &GetInstance() {
         static DownloadQueue instance;
         return instance;
     }
 
-    bool hasDownloadMapSet(const int id) const {
-        std::shared_lock _g(m_Mutex);
-        return std::ranges::any_of(m_TaskQueueSet.begin(), m_TaskQueueSet.end(),
-                                   [id](const DownloadTask &task) { return task.bm.sid == id; });
-    }
-
-    bool hasDownloadMap(const osu::Beatmap &bm) const {
-        return hasDownloadMapSet(bm.sid);
-    }
-
-    TaskIter findTaskBySid(const int id) const {
-        return std::ranges::find_if(m_TaskQueueSet, [id](const DownloadTask &task) { return task.bm.sid == id; });
-    }
-
-    bool addTask(const osu::Beatmap &bm);
-    DownloadTask *getTask(const osu::Beatmap &bm);
-    DownloadTask *getTask(int sid);
-
-    void notifyFinished(int sid);
-
+    bool hasDownloadMapSet(int sid);
+    void addTask(const osu::Beatmap &bm);
+    void setThreadCount(int count);
     void drawMain() override;
     FeatureInfo &getInfo() override;
 };

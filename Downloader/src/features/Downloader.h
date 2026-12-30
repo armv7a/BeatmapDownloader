@@ -46,11 +46,6 @@ enum class ProxyServerType : uint8_t {
     Socks5,
 };
 
-struct DownloadJob {
-    osu::Beatmap bm;
-    bool recycle = false;
-};
-
 constexpr int DOWNLOAD_THREADS_MIN = 1;
 constexpr int DOWNLOAD_THREADS_MAX = 16;
 constexpr int DOWNLOAD_RETRY_ROUNDS = 3;
@@ -58,18 +53,19 @@ constexpr int DOWNLOAD_RETRY_ROUNDS = 3;
 }
 
 
+struct DownloadTask;
+
 class Downloader : public Feature {
+    friend class DownloadQueue;
     Downloader();
 
-    container::Blocking<std::deque<downloader::DownloadJob>> m_DownloadQueue;
     container::Blocking<std::deque<downloader::BeatmapInfo>> m_SearchQueue;
 
-    static void DownloadThread();
+    void download(DownloadTask &task);
     [[noreturn]] static void SearchThread();
 
     std::thread t_SearchThread;
 
-    void ensureDownloadThreads(int want);
     [[nodiscard]] std::vector<downloader::DownloadMirror> getMirrorCandidates();
 
 public:
@@ -98,9 +94,6 @@ public:
 
     void drawMain() override;
     FeatureInfo &getInfo() override;
-
-    static void CancelDownload(int sid);
-    static void RemoveCancelDownload(int sid);
 
     void postSearch(const downloader::BeatmapInfo &info);
     void postDownload(const osu::Beatmap &bm);

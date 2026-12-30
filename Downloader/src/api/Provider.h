@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <string>
 #include <vector>
 #include "features/Downloader.h"
@@ -22,7 +23,7 @@ public:
     features::downloader::DownloadMirror getEnum() const;
 
     virtual std::optional<osu::Beatmap> searchBeatmap(const features::downloader::BeatmapInfo &) const = 0;
-    virtual bool downloadBeatmap(const osu::Beatmap &) const = 0;
+    virtual bool downloadBeatmap(features::DownloadTask &, const std::filesystem::path &) const = 0;
 
     static const std::vector<const Provider *> &GetRegistered() { return _providers; }
     static Provider const *GetRegisteredByName(std::string);

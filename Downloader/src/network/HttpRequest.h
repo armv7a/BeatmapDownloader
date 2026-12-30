@@ -22,11 +22,11 @@ inline void curl_get_async(std::string url, std::function<void(int, std::string 
     return curl_get_async(std::move(url), std::vector<std::string>{}, std::move(callback));
 }
 
-CURLcode curl_download(const char *url, std::filesystem::path &path, std::vector<std::string> &extraHeader,
+CURLcode curl_download(const char *url, const std::filesystem::path &path, std::vector<std::string> &extraHeader,
                        features::DownloadTask *task = nullptr,
                        int32_t *resCode = nullptr);
 
-inline CURLcode curl_download(const char *url, std::filesystem::path &path, features::DownloadTask *task = nullptr,
+inline CURLcode curl_download(const char *url, const std::filesystem::path &path, features::DownloadTask *task = nullptr,
                               int32_t *resCode = nullptr) {
     std::vector<std::string> empty = {};
     return curl_download(url, path, empty, task, resCode);

@@ -5,7 +5,6 @@
 #include <curl.h>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <shellapi.h>
 #include <system_error>
 
@@ -18,17 +17,7 @@
 #include "ui/SearchResultUi.h"
 #include "utils/gui_utils.h"
 
-static std::set<int> s_Canceled{};
-static std::mutex s_CanceledMutex{};
-static std::mutex s_ThreadMutex{};
-static std::atomic<int> s_DownloadThreadCount{0};
 static std::atomic<uint64_t> s_LastSwitchToast{0};
-static int s_EnsuredThreads = 0;
-
-static bool ConsumeCanceled(const int sid) {
-    std::lock_guard _g(s_CanceledMutex);
-    return s_Canceled.erase(sid) > 0;
-}
 
 features::Downloader::Downloader() :
     Feature(),
@@ -51,32 +40,11 @@ features::Downloader::Downloader() :
         threads != f_DownloadThreads.getValue()) {
         f_DownloadThreads.setValue(threads);
     }
-    ensureDownloadThreads(f_DownloadThreads.getValue());
+    DownloadQueue::GetInstance().setThreadCount(f_DownloadThreads.getValue());
 
     t_SearchThread = std::thread(SearchThread);
     t_SearchThread.detach();
     LOGI("Inited Downloader");
-}
-
-void features::Downloader::ensureDownloadThreads(const int want) {
-    std::lock_guard _g(s_ThreadMutex);
-
-    if (s_EnsuredThreads == want)
-        return;
-
-    while (s_DownloadThreadCount.load() < want) {
-        s_DownloadThreadCount.fetch_add(1);
-        std::thread(DownloadThread).detach();
-    }
-
-    for (int i = s_DownloadThreadCount.load(); i > want; --i) {
-        downloader::DownloadJob job{};
-        job.recycle = true;
-        m_DownloadQueue.push_back(job);
-    }
-
-    s_EnsuredThreads = want;
-    LOGD("Download threads: %d", want);
 }
 
 std::vector<features::downloader::DownloadMirror> features::Downloader::getMirrorCandidates() {
@@ -95,108 +63,81 @@ std::vector<features::downloader::DownloadMirror> features::Downloader::getMirro
     return ret;
 }
 
-void features::Downloader::DownloadThread() {
-    auto &inst = GetInstance();
+void features::Downloader::download(DownloadTask &task) {
     auto &lang = i18n::I18nManager::GetInstance();
+    const auto &bm = task.bm;
+    if (f_Mirror.getValue() == downloader::DownloadMirror::OsuOfficial && !f_GrantOsuAccount.getValue()) {
+        LOGW("Permission denied on download beatmap by osu!(Official) mirror.");
+        return;
+    }
 
-    while (true) {
-        auto job = inst.m_DownloadQueue.pop_front();
+    auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
 
-        if (job.recycle) {
-            const auto want = std::clamp(inst.f_DownloadThreads.getValue(), downloader::DOWNLOAD_THREADS_MIN,
-                                         downloader::DOWNLOAD_THREADS_MAX);
-            if (s_DownloadThreadCount.load() > want) {
-                s_DownloadThreadCount.fetch_sub(1);
-                LOGD("Recycled a download thread, left %d.", s_DownloadThreadCount.load());
-                return;
-            }
-            continue;
-        }
+    LOGI("Start download: %d %s-%s (%s)", bm.sid, bm.artist.c_str(), bm.title.c_str(), bm.author.c_str());
+    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownload"), bm.sid);
 
-        auto &bm = job.bm;
-        LOGD("Poped dl: %d", bm.sid);
-        if (bm.sid <= 0) {
-            LOGW("Invalid beatmapsets id: %d, skipped download.", bm.sid);
-            continue;
-        }
-        if (ConsumeCanceled(bm.sid)) {
-            LOGI("Canceled: %d, skipped download.", bm.sid);
-            continue;
-        }
-        if (inst.f_Mirror.getValue() == downloader::DownloadMirror::OsuOfficial && !inst.f_GrantOsuAccount.getValue()) {
-            LOGW("Permission denied on download beatmap by osu!(Official) mirror.");
-            DownloadQueue::GetInstance().notifyFinished(bm.sid);
-            continue;
-        }
+    const auto mirrors = getMirrorCandidates();
+    auto lastMirror = mirrors.front();
+    bool success = false;
 
-        auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
+    for (int round = 0; round < downloader::DOWNLOAD_RETRY_ROUNDS && !success; ++round) {
+        for (const auto mirror : mirrors) {
+            const auto *provider = api::Provider::GetRegisteredByEnum(mirror);
+            if (provider == nullptr)
+                continue;
 
-        LOGI("Start download: %d %s-%s (%s)", bm.sid, bm.artist.c_str(), bm.title.c_str(), bm.author.c_str());
-        GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownload"), bm.sid);
+            if (mirror != lastMirror) {
+                lastMirror = mirror;
+                LOGW("Download failed, switching mirror: %s", provider->getName().data());
 
-        const auto mirrors = inst.getMirrorCandidates();
-        auto lastMirror = mirrors.front();
-        bool success = false;
-
-        for (int round = 0; round < downloader::DOWNLOAD_RETRY_ROUNDS && !success; ++round) {
-            for (const auto mirror : mirrors) {
-                const auto *provider = api::Provider::GetRegisteredByEnum(mirror);
-                if (provider == nullptr)
-                    continue;
-
-                if (mirror != lastMirror) {
-                    lastMirror = mirror;
-                    LOGW("Download failed, switching mirror: %s", provider->getName().data());
-
-                    if (const auto now = GetTickCount64(); now - s_LastSwitchToast.load() > 3000) {
-                        s_LastSwitchToast.store(now);
-                        GuiHelper::ShowWarnToast(lang.getTextCStr("SwitchingMirror"), provider->getName().data());
-                    }
+                if (const auto now = GetTickCount64(); now - s_LastSwitchToast.load() > 3000) {
+                    s_LastSwitchToast.store(now);
+                    GuiHelper::ShowWarnToast(lang.getTextCStr("SwitchingMirror"), provider->getName().data());
                 }
-
-                if (!provider->downloadBeatmap(bm))
-                    continue;
-                if (!utils::IsOszArchive(path)) {
-                    LOGW("Invalid beatmap archive from %s: %d", provider->getName().data(), bm.sid);
-                    continue;
-                }
-
-                success = true;
-                break;
             }
-        }
 
-        if (!success) {
-            LOGW("Download failed (out of retry times): %d", bm.sid);
-            GuiHelper::ShowWarnToast(lang.getTextCStr("DownloadFailedOORT"), bm.sid);
+            task.dlSize = 0;
+            task.totalSize = 0;
+            if (!provider->downloadBeatmap(task, path))
+                continue;
+            if (!utils::IsOszArchive(path)) {
+                LOGW("Invalid beatmap archive from %s: %d", provider->getName().data(), bm.sid);
+                continue;
+            }
 
-            std::error_code ec;
-            remove(path, ec);
-            DownloadQueue::GetInstance().notifyFinished(bm.sid);
-            continue;
+            success = true;
+            break;
         }
+    }
 
-        bool importStarted;
-        if (inst.f_MoveToOsuFolder.getValue()) {
-            const auto songs = utils::GetOsuDirPath() / "Songs";
-            std::error_code ec;
-            create_directories(songs, ec);
-            importStarted = !ec && MoveFileExW(path.c_str(), (songs / path.filename()).c_str(),
-                                               MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
-        } else {
-            const auto result = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_HIDE);
-            importStarted = reinterpret_cast<INT_PTR>(result) > 32;
-        }
+    if (!success) {
+        LOGW("Download failed (out of retry times): %d", bm.sid);
+        GuiHelper::ShowWarnToast(lang.getTextCStr("DownloadFailedOORT"), bm.sid);
 
-        if (importStarted) {
-            osu::BeatmapManager::GetInstance().addBeatmap(bm);
-            LOGI("Finished downloading beatmapset: %d", bm.sid);
-            GuiHelper::ShowSuccessToast(lang.getTextCStr("DownloadSuccess"), bm.sid);
-        } else {
-            LOGW("Failed to open or move beatmap archive: %d", bm.sid);
-            GuiHelper::ShowWarnToast(lang.getTextCStr("BeatmapImportFailed"), bm.sid);
-        }
-        DownloadQueue::GetInstance().notifyFinished(bm.sid);
+        std::error_code ec;
+        remove(path, ec);
+        return;
+    }
+
+    bool importStarted;
+    if (f_MoveToOsuFolder.getValue()) {
+        const auto songs = utils::GetOsuDirPath() / "Songs";
+        std::error_code ec;
+        create_directories(songs, ec);
+        importStarted = !ec && MoveFileExW(path.c_str(), (songs / path.filename()).c_str(),
+                                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    } else {
+        const auto result = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_HIDE);
+        importStarted = reinterpret_cast<INT_PTR>(result) > 32;
+    }
+
+    if (importStarted) {
+        osu::BeatmapManager::GetInstance().addBeatmap(bm);
+        LOGI("Finished downloading beatmapset: %d", bm.sid);
+        GuiHelper::ShowSuccessToast(lang.getTextCStr("DownloadSuccess"), bm.sid);
+    } else {
+        LOGW("Failed to open or move beatmap archive: %d", bm.sid);
+        GuiHelper::ShowWarnToast(lang.getTextCStr("BeatmapImportFailed"), bm.sid);
     }
 }
 
@@ -295,14 +236,14 @@ void features::Downloader::drawMain() {
 #pragma region DownloadThreads
     if (ImGui::SmallButton("-##downloadthreads") && f_DownloadThreads.getValue() > downloader::DOWNLOAD_THREADS_MIN) {
         f_DownloadThreads.setValue(f_DownloadThreads.getValue() - 1);
-        ensureDownloadThreads(f_DownloadThreads.getValue());
+        DownloadQueue::GetInstance().setThreadCount(f_DownloadThreads.getValue());
     }
     ImGui::SameLine();
     ImGui::Text("%d", f_DownloadThreads.getValue());
     ImGui::SameLine();
     if (ImGui::SmallButton("+##downloadthreads") && f_DownloadThreads.getValue() < downloader::DOWNLOAD_THREADS_MAX) {
         f_DownloadThreads.setValue(f_DownloadThreads.getValue() + 1);
-        ensureDownloadThreads(f_DownloadThreads.getValue());
+        DownloadQueue::GetInstance().setThreadCount(f_DownloadThreads.getValue());
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(lang.getTextCStr("DownloadThreads"));
@@ -347,16 +288,6 @@ features::FeatureInfo &features::Downloader::getInfo() {
     return info;
 }
 
-void features::Downloader::CancelDownload(int sid) {
-    std::lock_guard _g(s_CanceledMutex);
-    s_Canceled.insert(sid);
-}
-
-void features::Downloader::RemoveCancelDownload(int sid) {
-    std::lock_guard _g(s_CanceledMutex);
-    s_Canceled.erase(sid);
-}
-
 void features::Downloader::postSearch(const downloader::BeatmapInfo &info) {
     m_SearchQueue.push_back(info);
 }
@@ -367,8 +298,5 @@ void features::Downloader::postDownload(const osu::Beatmap &bm) {
         return;
     }
 
-    if (!DownloadQueue::GetInstance().addTask(bm))
-        return;
-
-    m_DownloadQueue.push_back(downloader::DownloadJob{.bm = bm});
+    DownloadQueue::GetInstance().addTask(bm);
 }

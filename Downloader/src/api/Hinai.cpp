@@ -78,17 +78,15 @@ std::optional<osu::Beatmap> api::Hinai::searchBeatmap(const features::downloader
     return {};
 }
 
-bool api::Hinai::downloadBeatmap(const osu::Beatmap &bm) const {
+bool api::Hinai::downloadBeatmap(features::DownloadTask &task, const std::filesystem::path &path) const {
+    const auto &bm = task.bm;
     auto &dl = features::Downloader::GetInstance();
 
     const auto s = std::format("https://mirror.hinamizawa.ai/api/d/{0}{1}", bm.sid,
                                dl.f_DownloadType.getValue() == features::downloader::DownloadType::NoVideo ? "n" : "");
 
-    auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
-    auto *tsk = features::DownloadQueue::GetInstance().getTask(bm);
-
     int resCode = -1;
-    if (const auto code = net::curl_download(s.c_str(), path, tsk, &resCode); code == CURLE_OK && resCode == 200) {
+    if (const auto code = net::curl_download(s.c_str(), path, &task, &resCode); code == CURLE_OK && resCode == 200) {
         return true;
     } else {
         LOGW("Hinai download failed: CURL_CODE=%d, RESPONSE_CODE=%d", code, resCode);

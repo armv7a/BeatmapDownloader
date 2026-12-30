@@ -92,12 +92,12 @@ size_t file_writer(char *data, size_t size, size_t nmemb, FILE *pFile) {
 
 int xferinfo_fn(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
     const auto pTask = (features::DownloadTask *)clientp;
-    pTask->dlSize = static_cast<double>(dlnow);
-    pTask->totalSize = static_cast<double>(dltotal);
+    pTask->dlSize = dlnow;
+    pTask->totalSize = dltotal;
     return 0;
 }
 
-CURLcode net::curl_download(const char *url, std::filesystem::path &path, std::vector<std::string> &extraHeader, features::DownloadTask *task,
+CURLcode net::curl_download(const char *url, const std::filesystem::path &path, std::vector<std::string> &extraHeader, features::DownloadTask *task,
                             int32_t *resCode) {
     CURL *curl = curl_easy_init();
     if (!curl) {
