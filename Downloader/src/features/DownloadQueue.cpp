@@ -89,12 +89,18 @@ void DownloadQueue::drawMain() {
     for (const auto &task : m_Active)
         drawTaskItem(*task, true);
 
-    for (auto it = m_Waiting.begin(); it != m_Waiting.end(); ++it) {
-        if (drawTaskItem(**it, false)) {
-            m_Sids.erase((*it)->bm.sid);
-            m_Waiting.erase(it);
-            break;
+    int cancel = -1;
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(m_Waiting.size()));
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            if (drawTaskItem(*m_Waiting[i], false))
+                cancel = i;
         }
+    }
+    if (cancel >= 0) {
+        m_Sids.erase(m_Waiting[cancel]->bm.sid);
+        m_Waiting.erase(m_Waiting.begin() + cancel);
     }
 }
 

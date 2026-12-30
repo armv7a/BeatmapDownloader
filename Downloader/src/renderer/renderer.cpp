@@ -125,7 +125,8 @@ void OnRenderGL(HDC hdc) {
 
     ImGui_ImplOpenGL3_NewFrame();
     RenderFrame();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (ImGui::GetDrawData()->TotalVtxCount > 0)
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
 void OnResetDX9(IDirect3DDevice9 *device) {
