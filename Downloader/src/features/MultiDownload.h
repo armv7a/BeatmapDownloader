@@ -4,7 +4,7 @@
 #include <thread>
 
 #include "BlockingContainer.hpp"
-#include "Feature.h"
+#include "Downloader.h"
 
 
 namespace features {
@@ -15,13 +15,11 @@ class MultiDownload : public Feature {
 
 public:
     struct Task {
+        int id, beg, end;
+        std::string source;
         std::string url;
-        int beg, end;
-        // code | response | this
-        std::function<void(int, std::string &, Task &)> callback;
-        bool canceled = false;
-        // for logger
-        int id;
+        downloader::BeatmapType type;
+        std::function<bool(const nlohmann::json &)> filter;
     };
 
 private:
@@ -35,7 +33,7 @@ public:
         return instance;
     }
 
-    void doRequest(const Task &task);
+    void doRequest(const Task &task, const char *status = "");
 
     FeatureInfo &getInfo() override;
     void drawMain() override;

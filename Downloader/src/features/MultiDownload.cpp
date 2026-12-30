@@ -1,6 +1,9 @@
 ﻿#include "pch.h"
 #include "MultiDownload.h"
 
+#include <algorithm>
+#include <array>
+
 #include "network/HttpRequest.h"
 #include "osu/LinkParser.hpp"
 #include "utils/gui_utils.h"
@@ -13,7 +16,15 @@ MultiDownload::MultiDownload() :
     t_SearchThread.detach();
 }
 
-void MultiDownload::doRequest(const Task &task) {
+void MultiDownload::doRequest(const Task &task, const char *status) {
+    auto &lang = i18n::I18nManager::GetInstance();
+    if (task.beg < 0 || task.beg >= task.end) {
+        LOGW("Invalid download range: beg=%d, end=%d", task.beg + 1, task.end);
+        GuiHelper::ShowWarnToast(lang.getTextCStr("InvalidDLRange"), task.beg + 1, task.end);
+        return;
+    }
+
+    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownload" + task.source), task.id, task.beg + 1, task.end, status);
     m_Queue.push_back(task);
 }
 
@@ -60,21 +71,14 @@ const char *bpModItems[] = {
     "SO"
 };
 
-bool bpModFilter[IM_ARRAYSIZE(bpModItems)]{};
+using ModFilter = std::array<bool, IM_ARRAYSIZE(bpModItems)>;
+ModFilter bpModFilter{};
 
 bool bpKeyFilterEnabled = true;
 int bpKeyFilter = 4;
 
-bool HasBPModFilter() {
-    for (const bool selected : bpModFilter) {
-        if (selected)
-            return true;
-    }
-    return false;
-}
-
-bool MatchBPModFilter(const nlohmann::json &score) {
-    if (!HasBPModFilter())
+bool MatchBPModFilter(const nlohmann::json &score, const ModFilter &filter) {
+    if (std::ranges::find(filter, true) == filter.end())
         return true;
 
     if (!score.is_object())
@@ -94,7 +98,7 @@ bool MatchBPModFilter(const nlohmann::json &score) {
 
         const std::string name = acronym->get<std::string>();
         for (int i = 0; i < IM_ARRAYSIZE(bpModItems); ++i) {
-            if (bpModFilter[i] && name == bpModItems[i])
+            if (filter[i] && name == bpModItems[i])
                 return true;
         }
     }
@@ -147,13 +151,6 @@ int GetBPKeyCount(const nlohmann::json &score) {
     return static_cast<int>(cs->get<double>() + 0.5);
 }
 
-bool MatchBPKeyFilter(const nlohmann::json &score) {
-    if (bpDownloadSelect != BP_MODE_MANIA || !bpKeyFilterEnabled)
-        return true;
-
-    return GetBPKeyCount(score) == bpKeyFilter;
-}
-
 void DoMultiLineDownload(const std::string &s) {
     const auto vec = utils::split(s, "\n");
     LOGD("DoMultiLineDownload split size = %zu", vec.size());
@@ -171,129 +168,19 @@ void DoMultiLineDownload(const std::string &s) {
 }
 
 void DoBPDownload(int id, int beg, int end) {
-    // https://osu.ppy.sh/users/{}/scores/best?mode={}&limit={}&offset={}
-    auto &lang = i18n::I18nManager::GetInstance();
-
-    if (beg > end) {
-        LOGW("Invalid download range: beg=%d, end=%d", beg, end);
-        GuiHelper::ShowWarnToast(lang.getTextCStr("InvalidDLRange"), beg, end);
-        return;
-    }
-
-    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadBP"), id, beg + 1, end);
-    MultiDownload::Task req;
-    req.url = std::format("https://osu.ppy.sh/users/{}/scores/best?mode={}&", id,
-                          modeItems[bpDownloadSelect]);
-    req.id = id;
-    req.beg = beg;
-    req.end = end;
-    req.callback = [&](const int code, std::string &response, MultiDownload::Task &thiz) {
-        switch (code) {
-        case 200: {
-            try {
-                if (nlohmann::json j = nlohmann::json::parse(response); j.is_array() && !j.empty()) {
-                    if (j.size() < 100)
-                        thiz.canceled = true;
-                    downloader::BeatmapInfo bi{downloader::BeatmapType::Bid, -1, true};
-                    for (auto &i : j) {
-                        if (!i.contains("beatmap_id"))
-                            continue;
-
-                        if (!MatchBPModFilter(i))
-                            continue;
-
-                        if (!MatchBPKeyFilter(i))
-                            continue;
-
-                        bi.id = i["beatmap_id"];
-                        LOGD("Post bp download: bid=%d", bi.id);
-                        Downloader::GetInstance().postSearch(bi);
-                    }
-                }
-            } catch (...) {
-                LOGW("Cannot parse bp download response!");
-                LOGD("Response: %s", response.c_str());
-                thiz.canceled = true;
-                GuiHelper::ShowWarnToast(lang.getTextCStr("BPDownloadFailedParseFailed"));
-            }
-            break;
+    const auto url = std::format("https://osu.ppy.sh/users/{}/scores/best?mode={}&", id, modeItems[bpDownloadSelect]);
+    const int keys = bpDownloadSelect == BP_MODE_MANIA && bpKeyFilterEnabled ? bpKeyFilter : 0;
+    MultiDownload::GetInstance().doRequest({
+        id, beg, end, "BP", url, downloader::BeatmapType::Bid,
+        [mods = bpModFilter, keys](const nlohmann::json &score) {
+            return MatchBPModFilter(score, mods) && (!keys || GetBPKeyCount(score) == keys);
         }
-        case 404: {
-            LOGW("BP Download failed: user(%d) not found!", thiz.id);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("BPDownloadFailedUserNotFound"), thiz.id);
-            break;
-        }
-        default: {
-            LOGW("BP Download failed with http code: %d", code);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("BPDownloadFailedResponseCodeNotOk"), code);
-            break;
-        }
-        }
-    };
-
-    MultiDownload::GetInstance().doRequest(req);
+    });
 }
 
 void DoFavDownload(int id, int beg, int end) {
-    // https://osu.ppy.sh/users/{}/beatmapsets/favourite?limit={}&offset={}
-    auto &lang = i18n::I18nManager::GetInstance();
-
-    if (beg > end) {
-        LOGW("Invalid download range: beg=%d, end=%d", beg, end);
-        GuiHelper::ShowWarnToast(lang.getTextCStr("InvalidDLRange"), beg + 1, end);
-        return;
-    }
-
-    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadFav"), id, beg + 1, end);
-
-    MultiDownload::Task req;
-    req.url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/favourite?", id);
-    req.beg = beg;
-    req.end = end;
-    req.id = id;
-    req.callback = [&](const int code, std::string &response, MultiDownload::Task &thiz) {
-        switch (code) {
-        case 200: {
-            try {
-                if (nlohmann::json j = nlohmann::json::parse(response); j.is_array() && !j.empty()) {
-                    if (j.size() < 100)
-                        thiz.canceled = true;
-                    downloader::BeatmapInfo bi{downloader::BeatmapType::Sid, -1, true};
-                    for (auto &i : j) {
-                        if (!i.contains("id"))
-                            continue;
-
-                        bi.id = i["id"];
-                        LOGD("Post bp download: bid=%d", bi.id);
-                        Downloader::GetInstance().postSearch(bi);
-                    }
-                }
-            } catch (...) {
-                LOGW("Cannot parse Fav download response!");
-                LOGD("Response: %s", response.c_str());
-                thiz.canceled = true;
-                GuiHelper::ShowWarnToast(lang.getTextCStr("FavDownloadFailedParseFailed"));
-            }
-            break;
-        }
-        case 404: {
-            LOGW("Fav Download failed: user(%d) not found!", thiz.id);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("FavDownloadFailedUserNotFound"), thiz.id);
-            break;
-        }
-        default: {
-            LOGW("Fav Download failed with http code: %d", code);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("FavDownloadFailedResponseCodeNotOk"), code);
-            break;
-        }
-        }
-    };
-
-    MultiDownload::GetInstance().doRequest(req);
+    const auto url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/favourite?", id);
+    MultiDownload::GetInstance().doRequest({id, beg, end, "Fav", url, downloader::BeatmapType::Sid});
 }
 
 enum class BeatmapStatus : int {
@@ -312,128 +199,15 @@ static const char *s_StatusStr[] = {"ranked",
                                     "graveyard",
                                     "nominated"};
 
-void DoMapperDownload(int id, int beg, int end, const BeatmapStatus &stat) {
-    // https://osu.ppy.sh/users/{}/beatmapsets/{}?limit={}&offset={}
-
-    auto &lang = i18n::I18nManager::GetInstance();
-
-    if (beg > end) {
-        LOGW("Invalid bp download range: beg=%d, end=%d", beg + 1, end);
-        GuiHelper::ShowWarnToast(lang.getTextCStr("InvalidDLRange"), beg + 1, end);
-        return;
-    }
-
-    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadMapper"), id, beg + 1, end, s_StatusStr[(int)stat]);
-
-    MultiDownload::Task req;
-    req.url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/{}?", id,
-                          s_StatusStr[(int)stat]);
-    req.beg = beg;
-    req.end = end;
-    req.id = id;
-    req.callback = [&](const int code, std::string &response, MultiDownload::Task &thiz) {
-        switch (code) {
-        case 200: {
-            try {
-                if (nlohmann::json j = nlohmann::json::parse(response); j.is_array() && !j.empty()) {
-                    if (j.size() < 100)
-                        thiz.canceled = true;
-
-                    downloader::BeatmapInfo bi{downloader::BeatmapType::Sid, -1, true};
-                    for (auto &i : j) {
-                        if (!i.contains("id"))
-                            continue;
-
-                        bi.id = i["id"];
-                        LOGD("Post Mapper download: bid=%d", bi.id);
-                        Downloader::GetInstance().postSearch(bi);
-                    }
-                }
-            } catch (...) {
-                LOGW("Cannot parse Mapper download response!");
-                LOGD("Response: %s", response.c_str());
-                thiz.canceled = true;
-                GuiHelper::ShowWarnToast(lang.getTextCStr("MapperDownloadFailedParseFailed"));
-            }
-            break;
-        }
-        case 404: {
-            LOGW("Mapper Download failed: user(%d) not found!", thiz.id);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("MapperDownloadFailedUserNotFound"), thiz.id);
-            break;
-        }
-        default: {
-            LOGW("Mapper Download failed with http code: %d", code);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("MapperDownloadFailedResponseCodeNotOk"), code);
-            break;
-        }
-        }
-    };
-
-    MultiDownload::GetInstance().doRequest(req);
+void DoMapperDownload(int id, int beg, int end, BeatmapStatus stat) {
+    const auto status = s_StatusStr[static_cast<int>(stat)];
+    const auto url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/{}?", id, status);
+    MultiDownload::GetInstance().doRequest({id, beg, end, "Mapper", url, downloader::BeatmapType::Sid}, status);
 }
 
 void DoMostPlayedDownload(int id, int beg, int end) {
-    // https://osu.ppy.sh/users/{}/beatmapsets/most_played?
-
-    auto &lang = i18n::I18nManager::GetInstance();
-
-    if (beg > end) {
-        LOGW("Invalid bp download range: beg=%d, end=%d", beg + 1, end);
-        GuiHelper::ShowWarnToast(lang.getTextCStr("InvalidDLRange"), beg + 1, end);
-        return;
-    }
-
-    GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadMostPlayed"), id, beg + 1, end);
-
-    MultiDownload::Task req;
-    req.url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/most_played?", id);
-    req.beg = beg;
-    req.end = end;
-    req.id = id;
-    req.callback = [&](const int code, std::string &response, MultiDownload::Task &thiz) {
-        switch (code) {
-        case 200: {
-            try {
-                if (nlohmann::json j = nlohmann::json::parse(response); j.is_array() && !j.empty()) {
-                    if (j.size() < 100)
-                        thiz.canceled = true;
-                    downloader::BeatmapInfo bi{downloader::BeatmapType::Bid, -1, true};
-                    for (auto &i : j) {
-                        if (!i.contains("beatmap_id"))
-                            continue;
-
-                        bi.id = i["beatmap_id"];
-                        LOGD("Post MostPlayed download: bid=%d", bi.id);
-                        Downloader::GetInstance().postSearch(bi);
-                    }
-                }
-            } catch (...) {
-                LOGW("Cannot parse most played download response!");
-                LOGD("Response: %s", response.c_str());
-                thiz.canceled = true;
-                GuiHelper::ShowWarnToast(lang.getTextCStr("MostPlayedDownloadFailedParseFailed"));
-            }
-            break;
-        }
-        case 404: {
-            LOGW("Most played Download failed: user(%d) not found!", thiz.id);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("MostPlayedDownloadFailedUserNotFound"), thiz.id);
-            break;
-        }
-        default: {
-            LOGW("Most played Download failed with http code: %d", code);
-            thiz.canceled = true;
-            GuiHelper::ShowWarnToast(lang.getTextCStr("MostPlayedDownloadFailedResponseCodeNotOk"), code);
-            break;
-        }
-        }
-    };
-
-    MultiDownload::GetInstance().doRequest(req);
+    const auto url = std::format("https://osu.ppy.sh/users/{}/beatmapsets/most_played?", id);
+    MultiDownload::GetInstance().doRequest({id, beg, end, "MostPlayed", url, downloader::BeatmapType::Bid});
 }
 
 void DoPackDownload(int id) {
@@ -451,7 +225,7 @@ void DoPackDownload(int id) {
     }
     const std::string link = std::format("https://osu.ppy.sh/beatmaps/packs/{}{}?format=raw", mode.c_str(), id);
 
-    net::curl_get_async(link, [id](int code, auto &res) {
+    net::curl_get_async(link, [id, selected = packDownloadSelected](int code, auto &res) {
         GET_LANG();
         switch (code) {
         case 200: {
@@ -459,7 +233,7 @@ void DoPackDownload(int id) {
             auto &dl = Downloader::GetInstance();
             std::smatch match;
             std::string str = res;
-            GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadPack"), id, modeItems[packDownloadSelected]);
+            GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownloadPack"), id, modeItems[selected]);
             while (std::regex_search(str, match, reg)) {
                 downloader::BeatmapInfo info{downloader::BeatmapType::Sid, std::stoi(match[1]), true};
                 dl.postSearch(info);
@@ -468,8 +242,8 @@ void DoPackDownload(int id) {
             break;
         }
         case 404: {
-            LOGW("No such beatmap pack ID=%d(%s) found!", id, modeItems[packDownloadSelected]);
-            GuiHelper::ShowWarnToast(lang.getTextCStr("BeatmapPackDownloadFailedNoSuchPackFound"), id, modeItems[packDownloadSelected]);
+            LOGW("No such beatmap pack ID=%d(%s) found!", id, modeItems[selected]);
+            GuiHelper::ShowWarnToast(lang.getTextCStr("BeatmapPackDownloadFailedNoSuchPackFound"), id, modeItems[selected]);
             break;
         }
         default: {
@@ -639,40 +413,46 @@ void MultiDownload::drawMain() {
 }
 
 [[noreturn]] void MultiDownload::SearchThread() {
-    // auto &lang = i18n::I18nManager::GetInstance();
     auto &inst = GetInstance();
+    auto &lang = i18n::I18nManager::GetInstance();
     while (true) {
-        auto tsk = inst.m_Queue.pop_front();
-
-        int limit = tsk.end - tsk.beg;
-
-        int code = -1;
-        std::string response;
-
-        if (limit <= 100) {
-            auto url = tsk.url;
-            url.append("limit=").append(std::to_string(limit)).append("&offset=").append(std::to_string(tsk.beg));
+        const auto task = inst.m_Queue.pop_front();
+        const auto field = task.type == downloader::BeatmapType::Sid ? "id" : "beatmap_id";
+        const auto error = task.source + "DownloadFailed";
+        for (int offset = task.beg; offset < task.end; offset += 100) {
+            const int limit = (std::min)(100, task.end - offset);
+            const auto url = std::format("{}limit={}&offset={}", task.url, limit, offset);
+            std::string response;
+            int code = -1;
             net::curl_get(url.c_str(), response, &code);
+            if (code != 200) {
+                LOGW("%s download failed for user %d: HTTP %d", task.source.c_str(), task.id, code);
+                if (code == 404)
+                    GuiHelper::ShowWarnToast(lang.getTextCStr(error + "UserNotFound"), task.id);
+                else
+                    GuiHelper::ShowWarnToast(lang.getTextCStr(error + "ResponseCodeNotOk"), code);
+                break;
+            }
 
-            tsk.callback(code, response, tsk);
-        } else {
-            const int count = (limit + 99) / 100;
-            int offset = tsk.beg;
-            for (int i = 0; i < count; ++i) {
-                response.clear();
-                code = -1;
-                auto url = tsk.url;
-                const int curLimit = limit < 100 ? limit : 100;
-                url.append("limit=").append(std::to_string(curLimit)).append("&offset=").append(std::to_string(offset));
-                net::curl_get(url.c_str(), response, &code);
-                tsk.callback(code, response, tsk);
-                if (tsk.canceled) {
-                    LOGD("MultiDL search canceled");
-                    break;
+            try {
+                const auto page = nlohmann::json::parse(response);
+                if (!page.is_array())
+                    throw std::invalid_argument("Expected an array");
+
+                for (const auto &item : page) {
+                    const auto id = item.find(field);
+                    if (id == item.end() || !id->is_number_integer() || *id <= 0 || *id > INT32_MAX)
+                        continue;
+                    if (task.filter && !task.filter(item))
+                        continue;
+                    Downloader::GetInstance().postSearch({task.type, id->get<int>(), true});
                 }
-
-                offset += 100;
-                limit -= 100;
+                if (page.size() < static_cast<size_t>(limit))
+                    break;
+            } catch (const std::exception &e) {
+                LOGW("Cannot parse %s download response: %s", task.source.c_str(), e.what());
+                GuiHelper::ShowWarnToast(lang.getTextCStr(error + "ParseFailed"));
+                break;
             }
         }
         LOGI("MultiDL search finished");

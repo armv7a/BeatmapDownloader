@@ -5,6 +5,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -61,6 +62,8 @@ class Downloader : public Feature {
     Downloader();
 
     std::mutex m_SettingsMutex;
+    std::mutex m_SearchMutex;
+    std::set<std::pair<downloader::BeatmapType, int32_t>> m_DirectSearches;
     container::Blocking<std::deque<downloader::BeatmapInfo>> m_SearchQueue;
 
     void download(DownloadTask &task);

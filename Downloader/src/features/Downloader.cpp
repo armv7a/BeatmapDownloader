@@ -186,17 +186,23 @@ void features::Downloader::download(DownloadTask &task) {
 
         if (found.has_value()) {
             auto &bm = *found;
-            if (osu::BeatmapManager::GetInstance().hasBeatmap(bm) && info.directDownload) {
+            if (info.directDownload && osu::BeatmapManager::GetInstance().hasBeatmap(bm)) {
                 LOGI("Already has beatmapsets: %d, skipped direct download.", bm.sid);
                 GuiHelper::ShowInfoToast(lang.getTextCStr("ExistsBeatmapSkipAutoDownload"), bm.sid);
-                continue;
+            } else if (info.directDownload) {
+                inst.postDownload(bm);
+            } else {
+                ui::search::result::ShowSearchInfo(bm);
             }
-
-            info.directDownload ? inst.postDownload(bm) : ui::search::result::ShowSearchInfo(bm);
         } else {
             LOGW("No such map found on all mirrors. ID=%d, Type=%s", info.id,
                  info.type == downloader::BeatmapType::Sid ? "beatmapsets" : "beatmapid");
             GuiHelper::ShowWarnToast(lang.getTextCStr("SearchFailed"), info.type == downloader::BeatmapType::Sid ? "sid" : "bid", info.id);
+        }
+
+        if (info.directDownload) {
+            std::lock_guard lock(inst.m_SearchMutex);
+            inst.m_DirectSearches.erase({info.type, info.id});
         }
     }
 }
@@ -310,6 +316,19 @@ features::FeatureInfo &features::Downloader::getInfo() {
 }
 
 void features::Downloader::postSearch(const downloader::BeatmapInfo &info) {
+    if (info.directDownload) {
+        auto &maps = osu::BeatmapManager::GetInstance();
+        if (info.type == downloader::BeatmapType::Sid) {
+            if (maps.hasBeatmapSet(info.id) || DownloadQueue::GetInstance().hasDownloadMapSet(info.id))
+                return;
+        } else if (maps.hasBeatmap(info.id)) {
+            return;
+        }
+
+        std::lock_guard lock(m_SearchMutex);
+        if (!m_DirectSearches.emplace(info.type, info.id).second)
+            return;
+    }
     m_SearchQueue.push_back(info);
 }
 
