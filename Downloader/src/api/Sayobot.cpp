@@ -99,7 +99,7 @@ bool api::Sayobot::downloadBeatmap(features::DownloadTask &task, const std::file
     auto &dl = features::Downloader::GetInstance();
 
     const auto s = std::format("https://txy1.sayobot.cn/beatmaps/download/{0}/{1}?server=auto",
-                               dl.f_DownloadType.getValue() == features::downloader::DownloadType::NoVideo ? "novideo" : "full", bm.sid);
+                               dl.noVideo() ? "novideo" : "full", bm.sid);
 
     int resCode = -1;
     if (const auto code = net::curl_download(s.c_str(), path, &task, &resCode); code == CURLE_OK && resCode == 200) {

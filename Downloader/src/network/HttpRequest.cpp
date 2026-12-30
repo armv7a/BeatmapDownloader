@@ -86,8 +86,7 @@ void net::curl_get_async(std::string url, std::vector<std::string> extraHeader, 
 size_t file_writer(char *data, size_t size, size_t nmemb, FILE *pFile) {
     if (!data)
         return 0;
-    fwrite(data, size, nmemb, pFile);
-    return size * nmemb;
+    return fwrite(data, 1, size * nmemb, pFile);
 }
 
 int xferinfo_fn(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
@@ -105,13 +104,13 @@ CURLcode net::curl_download(const char *url, const std::filesystem::path &path, 
         return CURLE_FAILED_INIT;
     }
 
-    FILE *f;
-    if (!exists(path.parent_path()))
-        create_directories(path.parent_path());
+    std::error_code ec;
+    if (path.has_parent_path())
+        create_directories(path.parent_path(), ec);
 
-    fopen_s(&f, path.string().c_str(), "wb");
-    if (!f) {
-        LOGW("Cannot open file %s", path.string().c_str());
+    FILE *f = nullptr;
+    if (ec || _wfopen_s(&f, path.c_str(), L"wb") != 0) {
+        WLOGW(L"Cannot open file %s", path.c_str());
         curl_easy_cleanup(curl);
         return CURLE_FAILED_INIT;
     }
@@ -153,8 +152,9 @@ CURLcode net::curl_download(const char *url, const std::filesystem::path &path, 
             curl_easy_setopt(curl, CURLOPT_PROXYUSERPWD, dl.f_ProxySeverPassword->c_str());
     }
 
-    const CURLcode res = curl_easy_perform(curl);
-    fclose(f);
+    CURLcode res = curl_easy_perform(curl);
+    if (fclose(f) != 0 && res == CURLE_OK)
+        res = CURLE_WRITE_ERROR;
 
     if (res == CURLE_OK) {
         int32_t code;

@@ -48,36 +48,47 @@ features::Downloader::Downloader() :
 }
 
 std::vector<features::downloader::DownloadMirror> features::Downloader::getMirrorCandidates() {
+    std::lock_guard lock(m_SettingsMutex);
     const auto primary = f_Mirror.getValue();
 
-    std::vector<downloader::DownloadMirror> ret{primary};
+    std::vector<downloader::DownloadMirror> ret;
     for (const auto *provider : api::Provider::GetRegistered()) {
         const auto mirror = provider->getEnum();
-        if (mirror == primary)
-            continue;
         if (mirror == downloader::DownloadMirror::OsuOfficial && !f_GrantOsuAccount.getValue())
             continue;
-        ret.push_back(mirror);
+        if (mirror == primary)
+            ret.insert(ret.begin(), mirror);
+        else
+            ret.push_back(mirror);
     }
 
     return ret;
 }
 
+std::pair<std::string, std::string> features::Downloader::getOfficialCredentials() {
+    std::lock_guard lock(m_SettingsMutex);
+    if (!f_GrantOsuAccount.getValue())
+        return {};
+    return {f_OsuAccount->username(), f_OsuAccount->password().md5()};
+}
+
+bool features::Downloader::noVideo() {
+    std::lock_guard lock(m_SettingsMutex);
+    return f_DownloadType.getValue() == downloader::DownloadType::NoVideo;
+}
+
 void features::Downloader::download(DownloadTask &task) {
     auto &lang = i18n::I18nManager::GetInstance();
     const auto &bm = task.bm;
-    if (f_Mirror.getValue() == downloader::DownloadMirror::OsuOfficial && !f_GrantOsuAccount.getValue()) {
-        LOGW("Permission denied on download beatmap by osu!(Official) mirror.");
-        return;
-    }
-
-    auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
+    const auto path = utils::GetCurrentDirPath() / L"downloads" / (std::to_string(bm.sid) + ".osz");
+    auto partial = path;
+    partial += L".part";
 
     LOGI("Start download: %d %s-%s (%s)", bm.sid, bm.artist.c_str(), bm.title.c_str(), bm.author.c_str());
     GuiHelper::ShowInfoToast(lang.getTextCStr("StartDownload"), bm.sid);
 
     const auto mirrors = getMirrorCandidates();
-    auto lastMirror = mirrors.front();
+    std::optional<downloader::DownloadMirror> lastMirror;
     bool success = false;
 
     for (int round = 0; round < downloader::DOWNLOAD_RETRY_ROUNDS && !success; ++round) {
@@ -86,8 +97,7 @@ void features::Downloader::download(DownloadTask &task) {
             if (provider == nullptr)
                 continue;
 
-            if (mirror != lastMirror) {
-                lastMirror = mirror;
+            if (lastMirror && mirror != *lastMirror) {
                 LOGW("Download failed, switching mirror: %s", provider->getName().data());
 
                 if (const auto now = GetTickCount64(); now - s_LastSwitchToast.load() > 3000) {
@@ -96,11 +106,12 @@ void features::Downloader::download(DownloadTask &task) {
                 }
             }
 
+            lastMirror = mirror;
             task.dlSize = 0;
             task.totalSize = 0;
-            if (!provider->downloadBeatmap(task, path))
+            if (!provider->downloadBeatmap(task, partial))
                 continue;
-            if (!utils::IsOszArchive(path)) {
+            if (!utils::IsOszArchive(partial)) {
                 LOGW("Invalid beatmap archive from %s: %d", provider->getName().data(), bm.sid);
                 continue;
             }
@@ -110,17 +121,26 @@ void features::Downloader::download(DownloadTask &task) {
         }
     }
 
-    if (!success) {
-        LOGW("Download failed (out of retry times): %d", bm.sid);
-        GuiHelper::ShowWarnToast(lang.getTextCStr("DownloadFailedOORT"), bm.sid);
-
+    if (!success || !MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (!success) {
+            LOGW("Download failed (out of retry times): %d", bm.sid);
+            GuiHelper::ShowWarnToast(lang.getTextCStr("DownloadFailedOORT"), bm.sid);
+        } else {
+            LOGW("Cannot save beatmapset %d: %lu", bm.sid, GetLastError());
+            GuiHelper::ShowWarnToast(lang.getTextCStr("DownloadSaveFailed"), bm.sid);
+        }
         std::error_code ec;
-        remove(path, ec);
+        remove(partial, ec);
         return;
     }
 
+    bool moveToSongs;
+    {
+        std::lock_guard lock(m_SettingsMutex);
+        moveToSongs = f_MoveToOsuFolder.getValue();
+    }
     bool importStarted;
-    if (f_MoveToOsuFolder.getValue()) {
+    if (moveToSongs) {
         const auto songs = utils::GetOsuDirPath() / "Songs";
         std::error_code ec;
         create_directories(songs, ec);
@@ -182,6 +202,7 @@ void features::Downloader::download(DownloadTask &task) {
 }
 
 void features::Downloader::drawMain() {
+    std::lock_guard lock(m_SettingsMutex);
     auto &lang = i18n::I18nManager::GetInstance();
     ImGui::Checkbox(lang.getTextCStr("GrantOsuAccount"), f_GrantOsuAccount.getPtr());
     GuiHelper::ShowTooltip(lang.getTextCStr("GrantOsuAccountDesc"));

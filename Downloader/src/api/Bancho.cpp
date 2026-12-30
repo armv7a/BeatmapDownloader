@@ -11,11 +11,10 @@ api::Bancho::Bancho() : Provider("Bancho", "https://github.com/ppy/osu-api/wiki"
 std::optional<osu::Beatmap> api::Bancho::searchBeatmap(const features::downloader::BeatmapInfo &info) const {
     auto &dl = features::Downloader::GetInstance();
 
-    auto un = dl.f_OsuAccount->username();
-    auto pw = dl.f_OsuAccount->password().md5();
+    const auto [un, pw] = dl.getOfficialCredentials();
 
     if (un.empty() || pw.empty()) {
-        LOGW("Search failed: Osu account not set");
+        LOGW("Search failed: Osu account unavailable");
         return {};
     }
 
@@ -89,15 +88,14 @@ bool api::Bancho::downloadBeatmap(features::DownloadTask &task, const std::files
     const auto &bm = task.bm;
     auto &dl = features::Downloader::GetInstance();
 
-    auto un = dl.f_OsuAccount->username();
-    auto pw = dl.f_OsuAccount->password().md5();
+    const auto [un, pw] = dl.getOfficialCredentials();
 
     if (un.empty() || pw.empty()) {
-        LOGW("Download failed: Osu account not set");
+        LOGW("Download failed: Osu account unavailable");
         return false;
     }
 
-    const bool noVideo = dl.f_DownloadType.getValue() == features::downloader::DownloadType::NoVideo && bm.hasVideo;
+    const bool noVideo = dl.noVideo() && bm.hasVideo;
 
     // https://osu.ppy.sh/d/{setid}?u={username}&h={md5hash}&vv=2
     // https://osu.ppy.sh/d/{0}{novideo}?u={username}&h={md5hash}&vv=2

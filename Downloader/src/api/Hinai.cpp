@@ -83,7 +83,7 @@ bool api::Hinai::downloadBeatmap(features::DownloadTask &task, const std::filesy
     auto &dl = features::Downloader::GetInstance();
 
     const auto s = std::format("https://mirror.hinamizawa.ai/api/d/{0}{1}", bm.sid,
-                               dl.f_DownloadType.getValue() == features::downloader::DownloadType::NoVideo ? "n" : "");
+                               dl.noVideo() ? "n" : "");
 
     int resCode = -1;
     if (const auto code = net::curl_download(s.c_str(), path, &task, &resCode); code == CURLE_OK && resCode == 200) {

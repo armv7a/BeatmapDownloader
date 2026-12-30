@@ -4,6 +4,7 @@
 #include <BlockingContainer.hpp>
 #include <atomic>
 #include <deque>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -59,6 +60,7 @@ class Downloader : public Feature {
     friend class DownloadQueue;
     Downloader();
 
+    std::mutex m_SettingsMutex;
     container::Blocking<std::deque<downloader::BeatmapInfo>> m_SearchQueue;
 
     void download(DownloadTask &task);
@@ -95,6 +97,8 @@ public:
     void drawMain() override;
     FeatureInfo &getInfo() override;
 
+    std::pair<std::string, std::string> getOfficialCredentials();
+    bool noVideo();
     void postSearch(const downloader::BeatmapInfo &info);
     void postDownload(const osu::Beatmap &bm);
 };

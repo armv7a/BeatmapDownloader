@@ -1,7 +1,10 @@
 #include "pch.h"
 #include "Utils.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 
 namespace utils {
@@ -39,14 +42,60 @@ std::filesystem::path GetOsuDirPath() {
     return g_osuDirPath;
 }
 
+template <typename T>
+static T zipField(const char *data) {
+    T value;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
 bool IsOszArchive(const std::filesystem::path &path) {
-    std::ifstream fs(path, std::ios::binary);
-    // A non-empty .osz starts with a ZIP local file header.
-    unsigned char header[30]{};
-    if (!fs.read(reinterpret_cast<char *>(header), sizeof(header)))
+    std::ifstream fs(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = fs.tellg();
+    constexpr size_t endSize = 22;
+    if (size < 30 + 46 + static_cast<std::streamoff>(endSize))
         return false;
 
-    return header[0] == 'P' && header[1] == 'K' && header[2] == 0x03 && header[3] == 0x04;
+    fs.seekg(0);
+    char signature[4];
+    if (!fs.read(signature, sizeof(signature)) || std::memcmp(signature, "PK\x03\x04", 4) != 0)
+        return false;
+
+    // The end record can be followed by up to 65535 bytes of ZIP comment.
+    std::string tail(static_cast<size_t>((std::min<std::streamoff>)(size, endSize + UINT16_MAX)), '\0');
+    fs.seekg(size - tail.size());
+    if (!fs.read(tail.data(), tail.size()))
+        return false;
+
+    auto pos = tail.rfind("PK\x05\x06", tail.size() - endSize);
+    while (pos != std::string::npos && pos + endSize + zipField<uint16_t>(&tail[pos + 20]) != tail.size())
+        pos = pos ? tail.rfind("PK\x05\x06", pos - 1) : std::string::npos;
+    if (pos == std::string::npos)
+        return false;
+
+    const char *end = tail.data() + pos;
+    const auto entries = zipField<uint16_t>(end + 10);
+    const auto bytes = zipField<uint32_t>(end + 12);
+    const std::streamoff offset = zipField<uint32_t>(end + 16);
+    if (zipField<uint32_t>(end + 4) != 0 || !entries || zipField<uint16_t>(end + 8) != entries ||
+        offset < 30 || offset + bytes != size - tail.size() + pos)
+        return false;
+
+    fs.seekg(offset);
+    uint32_t remaining = bytes;
+    for (unsigned i = 0; i < entries; ++i) {
+        char header[46];
+        if (remaining < sizeof(header) || !fs.read(header, sizeof(header)) ||
+            std::memcmp(header, "PK\x01\x02", 4) != 0 || zipField<uint32_t>(header + 42) > offset - 30)
+            return false;
+
+        const unsigned extra = zipField<uint16_t>(header + 28) + zipField<uint16_t>(header + 30) + zipField<uint16_t>(header + 32);
+        if (sizeof(header) + extra > remaining)
+            return false;
+        fs.ignore(extra);
+        remaining -= sizeof(header) + extra;
+    }
+    return fs && remaining == 0;
 }
 
 std::wstring s2ws(const std::string &s) {
