@@ -54,6 +54,7 @@
   "Info": "Info",
   "Error": "Error",
   "DownloadFailedOORT": "Download beatmapsets(%d) failed! (out of retry times)",
+  "BeatmapImportFailed": "Could not import beatmapset %d. The file is in the downloads folder.",
   "DownloadSuccess": "Finished download beatmapsets: %d!",
   "StartDownload": "Start download beatmapsets: %d",
   "SearchFailed": "Search beatmap(%s=%d) failed!",

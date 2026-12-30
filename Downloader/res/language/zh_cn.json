@@ -54,6 +54,7 @@
   "Info": "信息",
   "Error": "错误",
   "DownloadFailedOORT": "下载谱面集合(%d)失败！（超出最大重试次数）",
+  "BeatmapImportFailed": "谱面集合(%d)导入失败，文件已保留在 downloads 文件夹中。",
   "DownloadSuccess": "谱面集合(%d)下载完成！",
   "StartDownload": "开始下载谱面集合: %d",
   "SearchFailed": "谱面(%s=%d)搜索失败！",

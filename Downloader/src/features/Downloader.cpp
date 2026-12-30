@@ -154,14 +154,17 @@ void features::Downloader::DownloadThread() {
                     }
                 }
 
-                if (provider->downloadBeatmap(bm)) {
-                    success = true;
-                    break;
+                if (!provider->downloadBeatmap(bm))
+                    continue;
+                if (!utils::IsOszArchive(path)) {
+                    LOGW("Invalid beatmap archive from %s: %d", provider->getName().data(), bm.sid);
+                    continue;
                 }
+
+                success = true;
+                break;
             }
         }
-
-        DownloadQueue::GetInstance().notifyFinished(bm.sid);
 
         if (!success) {
             LOGW("Download failed (out of retry times): %d", bm.sid);
@@ -169,35 +172,31 @@ void features::Downloader::DownloadThread() {
 
             std::error_code ec;
             remove(path, ec);
+            DownloadQueue::GetInstance().notifyFinished(bm.sid);
             continue;
         }
 
-        if (!exists(path)) {
-            LOGW("Cannot open file (file not exists): %s", path.string().c_str());
-            continue;
-        }
-
+        bool importStarted;
         if (inst.f_MoveToOsuFolder.getValue()) {
-            auto song = utils::GetOsuDirPath() / "Songs";
-            if (!exists(song))
-                create_directories(song);
-            song /= path.filename();
-
-            if (exists(song))
-                remove(song);
-
-            MoveFileW(path.wstring().c_str(), song.wstring().c_str());
+            const auto songs = utils::GetOsuDirPath() / "Songs";
+            std::error_code ec;
+            create_directories(songs, ec);
+            importStarted = !ec && MoveFileExW(path.c_str(), (songs / path.filename()).c_str(),
+                                               MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
         } else {
-            if (utils::IsOszArchive(path))
-                ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_HIDE);
-            else
-                LOGW("Refusing to open non-archive file: %s", path.string().c_str());
+            const auto result = ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_HIDE);
+            importStarted = reinterpret_cast<INT_PTR>(result) > 32;
         }
 
-        osu::BeatmapManager::GetInstance().addBeatmap(bm);
-
-        LOGD("Finished download beatmapsets: %d", bm.sid);
-        GuiHelper::ShowSuccessToast(lang.getTextCStr("DownloadSuccess"), bm.sid);
+        if (importStarted) {
+            osu::BeatmapManager::GetInstance().addBeatmap(bm);
+            LOGI("Finished downloading beatmapset: %d", bm.sid);
+            GuiHelper::ShowSuccessToast(lang.getTextCStr("DownloadSuccess"), bm.sid);
+        } else {
+            LOGW("Failed to open or move beatmap archive: %d", bm.sid);
+            GuiHelper::ShowWarnToast(lang.getTextCStr("BeatmapImportFailed"), bm.sid);
+        }
+        DownloadQueue::GetInstance().notifyFinished(bm.sid);
     }
 }
 
@@ -254,8 +253,14 @@ void features::Downloader::drawMain() {
             f_OsuAccount->setUsername(un);
         }
         if (ImGui::PasswordInputText(lang.getTextCStr("Password"), &pw)) {
-            if (!pw.empty())
+            f_OsuAccount->setPassword(pw);
+        }
+        if (!f_OsuAccount->password().empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(lang.getTextCStr("Clear"))) {
+                pw.clear();
                 f_OsuAccount->setPassword(pw);
+            }
         }
         ImGui::Unindent();
     }

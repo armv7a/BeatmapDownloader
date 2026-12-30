@@ -89,7 +89,6 @@ bool api::Hinai::downloadBeatmap(const osu::Beatmap &bm) const {
 
     int resCode = -1;
     if (const auto code = net::curl_download(s.c_str(), path, tsk, &resCode); code == CURLE_OK && resCode == 200) {
-        LOGI("Success download beatmapsets: %d", bm.sid);
         return true;
     } else {
         LOGW("Hinai download failed: CURL_CODE=%d, RESPONSE_CODE=%d", code, resCode);

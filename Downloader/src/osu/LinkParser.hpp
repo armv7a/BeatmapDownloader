@@ -16,7 +16,7 @@ public:
 
         static const std::regex sidRegex(R"((?:^|[/=])(?:beatmapsets|s)/(\d+))");
         static const std::regex bidRegex(R"((?:^|[/=])(?:beatmaps|b)/(\d+))");
-        static const std::regex idRegex(R"(^(\d+)$)");
+        static const std::regex idRegex(R"((beatmapsets|s|beatmaps|b)?(\d+)\r?)");
 
         std::smatch match;
         if (std::regex_search(link, match, sidRegex) && match.size() > 1) {
@@ -31,9 +31,13 @@ public:
             }
         }
 
-        if (std::regex_search(link, match, idRegex) && match.size() > 1) {
-            if (const auto id = ParseId(match[1].str()); id.has_value()) {
-                return features::downloader::BeatmapInfo{defIdType, *id};
+        if (std::regex_match(link, match, idRegex)) {
+            if (const auto id = ParseId(match[2].str()); id.has_value()) {
+                using features::downloader::BeatmapType;
+                auto type = defIdType;
+                if (match[1].matched)
+                    type = match[1] == "s" || match[1] == "beatmapsets" ? BeatmapType::Sid : BeatmapType::Bid;
+                return features::downloader::BeatmapInfo{type, *id};
             }
         }
 

@@ -41,15 +41,12 @@ std::filesystem::path GetOsuDirPath() {
 
 bool IsOszArchive(const std::filesystem::path &path) {
     std::ifstream fs(path, std::ios::binary);
-    if (!fs.is_open())
+    // A non-empty .osz starts with a ZIP local file header.
+    unsigned char header[30]{};
+    if (!fs.read(reinterpret_cast<char *>(header), sizeof(header)))
         return false;
 
-    unsigned char magic[4]{};
-    fs.read(reinterpret_cast<char *>(magic), sizeof(magic));
-    if (fs.gcount() != sizeof(magic))
-        return false;
-
-    return magic[0] == 'P' && magic[1] == 'K' && (magic[2] == 0x03 || magic[2] == 0x05 || magic[2] == 0x07);
+    return header[0] == 'P' && header[1] == 'K' && header[2] == 0x03 && header[3] == 0x04;
 }
 
 std::wstring s2ws(const std::string &s) {

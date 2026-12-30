@@ -108,7 +108,6 @@ bool api::Bancho::downloadBeatmap(const osu::Beatmap &bm) const {
     auto *tsk = features::DownloadQueue::GetInstance().getTask(bm);
     int ret = -1;
     if (const CURLcode code = net::curl_download(url.c_str(), path, tsk, &ret); code == CURLE_OK && ret == 200) {
-        LOGI("Success download beatmapsets: %d", bm.sid);
         return true;
     } else {
         LOGW("Osu official download failed: CURL_CODE=%d, RESPONSE_CODE=%d", code, ret);
