@@ -77,6 +77,12 @@ bool features::Downloader::noVideo() {
     return f_DownloadType.getValue() == downloader::DownloadType::NoVideo;
 }
 
+features::downloader::NetworkSettings features::Downloader::getNetworkSettings() {
+    std::lock_guard lock(m_SettingsMutex);
+    return {f_EnableCustomUserAgent.getValue() ? f_CustomUserAgent.getValue() : DEFAULT_USER_AGENT,
+            f_ProxySeverType.getValue(), f_ProxySever.getValue(), f_ProxySeverPassword.getValue()};
+}
+
 void features::Downloader::download(DownloadTask &task) {
     auto &lang = i18n::I18nManager::GetInstance();
     const auto &bm = task.bm;

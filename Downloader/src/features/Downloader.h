@@ -48,6 +48,13 @@ enum class ProxyServerType : uint8_t {
     Socks5,
 };
 
+struct NetworkSettings {
+    std::string userAgent;
+    ProxyServerType proxyType;
+    std::string proxy;
+    std::string proxyPassword;
+};
+
 constexpr int DOWNLOAD_THREADS_MIN = 1;
 constexpr int DOWNLOAD_THREADS_MAX = 16;
 constexpr int DOWNLOAD_RETRY_ROUNDS = 3;
@@ -102,6 +109,7 @@ public:
 
     std::pair<std::string, std::string> getOfficialCredentials();
     bool noVideo();
+    downloader::NetworkSettings getNetworkSettings();
     void postSearch(const downloader::BeatmapInfo &info);
     void postDownload(const osu::Beatmap &bm);
 };
